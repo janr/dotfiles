@@ -178,7 +178,33 @@ apply_lid_monitor_state() {
     # When docked with the lid closed, remove the laptop panel so the first
     # external receives workspaces 1-9. Re-enable it when the lid opens, or if
     # no external monitor remains, to avoid getting stuck with no display.
-    if lid_closed && [ "$(external_monitor_count)" -gt 0 ]; then
+    if [ "$workspace_api" = lua ]; then
+        # Select the SF layout by display identity, never by connector name.
+        # Inspect before applying: the watcher also repairs config reloads,
+        # without reconfiguring an already-correct display every second.
+        monitor_state="$(hyprctl monitors -j 2>/dev/null)" || return 0
+        target_position="$laptop_position"
+        if printf '%s' "$monitor_state" | jq -e '
+            any(.[]; .description == "Dell Inc. DELL S3425DW 9JHQF94")
+        ' >/dev/null 2>&1; then
+            target_position="220x720"
+        fi
+
+        if lid_closed && [ "$(external_monitor_count)" -gt 0 ]; then
+            if printf '%s' "$monitor_state" | jq -e --arg name "$laptop" '
+                any(.[]; .name == $name)
+            ' >/dev/null 2>&1; then
+                hyprctl eval "hl.monitor({output=\"$laptop\",disabled=true})" >/dev/null
+            fi
+        elif ! printf '%s' "$monitor_state" | jq -e \
+            --arg name "$laptop" --arg position "$target_position" --arg scale "$laptop_scale" '
+                ($position | split("x") | map(tonumber)) as $pos |
+                any(.[]; .name == $name and .x == $pos[0] and .y == $pos[1]
+                    and .scale == ($scale | tonumber))
+            ' >/dev/null 2>&1; then
+            hyprctl eval "hl.monitor({output=\"$laptop\",mode=\"preferred\",position=\"$target_position\",scale=\"$laptop_scale\",disabled=false})" >/dev/null
+        fi
+    elif lid_closed && [ "$(external_monitor_count)" -gt 0 ]; then
         hyprctl keyword monitor "$laptop,disable" >/dev/null 2>&1 || true
     else
         hyprctl keyword monitor "$laptop,preferred,$laptop_position,$laptop_scale" >/dev/null 2>&1 || true
@@ -660,6 +686,8 @@ watch() {
     previous_lid="$(lid_closed && echo closed || echo open)"
 
     while sleep 1; do
+        # Restore location-specific placement after a configuration reload too.
+        [ "$workspace_api" != lua ] || apply_lid_monitor_state
         current_monitors="$(monitor_signature)"
         current_lid="$(lid_closed && echo closed || echo open)"
 

@@ -18,6 +18,16 @@ hl.monitor({
     transform = 1,
 })
 
+-- SF office: 1720x720 logical ultrawide above the 1280x800 laptop.
+-- awesome-workspaces selects laptop position 220x720 while this Dell is present,
+-- and restores the home position below when it is disconnected.
+hl.monitor({
+    output = "desc:Dell Inc. DELL S3425DW 9JHQF94",
+    mode = "3440x1440@59.973",
+    position = "0x0",
+    scale = "2",
+})
+
 hl.monitor({
     output = "eDP-1",
     mode = "preferred",
