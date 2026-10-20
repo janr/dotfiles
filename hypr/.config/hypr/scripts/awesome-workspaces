@@ -184,10 +184,20 @@ apply_lid_monitor_state() {
         # without reconfiguring an already-correct display every second.
         monitor_state="$(hyprctl monitors -j 2>/dev/null)" || return 0
         target_position="$laptop_position"
-        if printf '%s' "$monitor_state" | jq -e '
-            any(.[]; .description == "Dell Inc. DELL S3425DW 9JHQF94")
-        ' >/dev/null 2>&1; then
-            target_position="220x720"
+        office_position="$(printf '%s' "$monitor_state" | jq -r \
+            --arg name "$laptop" --argjson scale "$laptop_scale" '
+            def logical_width:
+                (if ((.transform // 0) % 2) == 1 then .height else .width end) / .scale;
+            def logical_height:
+                (if ((.transform // 0) % 2) == 1 then .width else .height end) / .scale;
+            (map(select(.name == $name)) | first //
+                {width: 1920, height: 1200, transform: 0}) as $panel |
+            .[] | select(.description == "Dell Inc. DELL S3425DW 9JHQF94") |
+            (($panel + {scale: $scale}) | logical_width) as $panel_width |
+            "\((.x + ((logical_width - $panel_width) / 2)) | round)x\((.y + logical_height) | round)"
+        ')"
+        if [ -n "$office_position" ]; then
+            target_position="$office_position"
         fi
 
         if lid_closed && [ "$(external_monitor_count)" -gt 0 ]; then

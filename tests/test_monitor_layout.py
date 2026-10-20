@@ -37,10 +37,26 @@ class MonitorLayoutTest(unittest.TestCase):
         return result.stderr
 
     def laptop(self, x=640, y=1440):
-        return dict(name="eDP-1", description="BOE", x=x, y=y, scale=1.5)
+        return dict(name="eDP-1", description="BOE", x=x, y=y, scale=1.5,
+                    width=1920, height=1200, transform=0)
 
-    def dell(self):
-        return dict(name="DP-7", description="Dell Inc. DELL S3425DW 9JHQF94")
+    def dell(self, scale=2, x=0, y=0):
+        return dict(name="DP-7", description="Dell Inc. DELL S3425DW 9JHQF94",
+                    width=3440, height=1440, scale=scale, x=x, y=y, transform=0)
+
+    def test_reduced_scale_places_laptop_below_ultrawide(self):
+        self.assertIn('position="435x900"',
+                      self.apply([self.laptop(), self.dell(scale=1.6)]))
+
+    def test_reduced_scale_layout_is_noop(self):
+        self.assertEqual("", self.apply([self.laptop(435, 900), self.dell(scale=1.6)]))
+
+    def test_office_position_respects_external_offset(self):
+        self.assertIn('position="535x950"',
+                      self.apply([self.laptop(), self.dell(scale=1.6, x=100, y=50)]))
+
+    def test_disabled_laptop_restored_at_current_external_scale(self):
+        self.assertIn('position="435x900"', self.apply([self.dell(scale=1.6)]))
 
     def test_sf_selected_by_identity(self):
         self.assertIn('position="220x720"', self.apply([self.laptop(), self.dell()]))
