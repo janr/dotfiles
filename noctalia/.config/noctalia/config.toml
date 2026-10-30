@@ -4,7 +4,7 @@ ui_scale = 1.20
 [bar.default]
 center = [ "workspaces", "spacer_1", "active_window" ]
 concave_edge_corners = true
-end = [ "media", "spacer_1", "dictation", "tray", "notifications", "network", "volume", "session" ]
+end = [ "media", "spacer_1", "dictation", "tray", "notifications", "network", "volume", "battery", "session" ]
 margin_edge = 0
 margin_ends = 0
 radius_bottom_left = 12
@@ -106,6 +106,10 @@ wallpaper_scheme = "m3-tonal-spot"
 
 [widget.dictation]
 type = "dotfiles/dictation:status"
+
+[widget.battery]
+color = "secondary"
+label_content = "percent"
 
 [widget.clock]
 color = "secondary"
