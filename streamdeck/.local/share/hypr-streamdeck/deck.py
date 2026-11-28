@@ -44,8 +44,8 @@ SLOT_STYLE = {
     # (active, occupied): (background, foreground, edge glow)
     (False, False): (KEY_BACKGROUND, "#545963", None),
     (False, True): (KEY_BACKGROUND, SILVER, None),
-    (True, False): (KEY_BACKGROUND, "#8d9cb0", "#0d286f"),
-    (True, True): (KEY_BACKGROUND, "#e2ebf7", "#0c30b7"),
+    (True, False): (KEY_BACKGROUND, "#8d9cb0", "#205ac8"),
+    (True, True): (KEY_BACKGROUND, "#e2ebf7", "#2670ff"),
 }
 NUMBER_FONT = Path(__file__).with_name("assets") / "VictorMono-Medium.ttf"
 INTER_FONT = Path("/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf")
@@ -63,7 +63,7 @@ def pulse_colors(low, high):
 
 REC_PULSE = pulse_colors((26, 20, 23), (56, 28, 34))
 TRANSCRIBE_PULSE = pulse_colors((27, 25, 20), (63, 54, 27))
-PI_PULSE = pulse_colors((26, 23, 20), (51, 37, 24))
+PI_PULSE = pulse_colors((38, 28, 18), (85, 57, 25))
 PI_DONE_GLOW = (62, 154, 101)
 PI_LOGO_POSITION = (18, 18)
 PULSE_STEP = 0.18
@@ -108,14 +108,21 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
     try:
         active = query("activeworkspace")["id"]
         # The dotfiles assign nine consecutive workspaces to each monitor bank.
-        occupied = {ws["id"] for ws in query("workspaces") if ws["windows"] > 0}
+        workspaces = query("workspaces")
+        occupied = {ws["id"] for ws in workspaces if ws["windows"] > 0}
+        monitors = query("monitors") if navigation is not None else []
         if navigation is not None:
-            navigation.update(active, occupied, len(query("monitors")))
+            navigation.update(active, occupied, len(monitors))
+        other_monitors = {mon["id"] for mon in monitors if not mon["focused"]} if len(monitors) > 1 else set()
+        remote = {ws["id"] for ws in workspaces if ws.get("monitorID") in other_monitors}
         offset = navigation.offset if navigation is not None else bank_offset(active)
         ids = {offset + slot for slot in WORKSPACE_KEYS.values()}
         try:
             clients = query("clients")
-            badges = workspace_badges(clients, occupied & (ids | {active}))
+            tracked = ids | {active}
+            if activity is not None:
+                tracked |= remote
+            badges = workspace_badges(clients, occupied & tracked)
         except (subprocess.SubprocessError, ValueError, OSError):
             clients, badges = [], {}
         statuses = {}
@@ -129,9 +136,12 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
             statuses = activity.states(clients, badges, active,
                                        acknowledge_workspace == active, focused_address)
         icons = favicons.match(clients, badges) if favicons is not None else {}
-        return {slot: (offset + slot == active, offset + slot in occupied,
-                       badges.get(offset + slot), statuses.get(offset + slot), icons.get(offset + slot))
-                for slot in WORKSPACE_KEYS.values()}
+        remote_states = {statuses.get(ws) for ws in remote}
+        remote_pi = next((state for state in ("working", "done") if state in remote_states), None)
+        tiles = {slot: (offset + slot == active, offset + slot in occupied,
+                        badges.get(offset + slot), statuses.get(offset + slot), icons.get(offset + slot))
+                 for slot in WORKSPACE_KEYS.values()}
+        return tiles, remote_pi
     except (subprocess.SubprocessError, ValueError, KeyError, OSError):
         return None
 
@@ -196,13 +206,19 @@ def centered_text(draw, text, x, y, size, ink):
 
 
 @lru_cache(maxsize=1)
-def pi_glow_mask():
+def done_glow_mask():
     # Let the halo reach the side edges but keep the corners dark.
     mask = Image.new("L", (72, 72))
     mask.putdata([
         round(180 * max(0.0, 1 - (math.hypot(x - 35.5, y - 35.5) / 48) ** 2) ** 1.5)
         for y in range(72) for x in range(72)
     ])
+    return mask
+
+
+@lru_cache(maxsize=1)
+def pi_glow_mask():
+    mask = done_glow_mask()
     # Reserve dark space around the logo so green doesn't tint its soft edges.
     silhouette = Image.new("L", mask.size)
     silhouette.paste(pi_logo().getchannel("A"), PI_LOGO_POSITION)
@@ -216,9 +232,9 @@ def active_edge_mask():
     mask = Image.new("L", (72, 72))
     # Blend both edge fades where they meet instead of picking the nearest
     # edge, which leaves a diagonal crease in each corner.
-    fade = [max(0, 1 - min(i, 71 - i) / 16) ** 2 for i in range(72)]
+    fade = [max(0, 1 - min(i, 71 - i) / 20) ** 2 for i in range(72)]
     mask.putdata([
-        round(100 * (1 - (1 - horizontal) * (1 - vertical)))
+        round(190 * (1 - (1 - horizontal) * (1 - vertical)))
         for vertical in fade for horizontal in fade
     ])
     return mask
@@ -320,8 +336,10 @@ def action_mask(symbol):
     return None
 
 
-def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND):
+def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow=False):
     image = Image.new("RGB", (72, 72), background)
+    if done_glow:
+        image.paste(PI_DONE_GLOW, (0, 0, 72, 72), done_glow_mask())
     draw = ImageDraw.Draw(image)
     mask = action_mask(symbol) if symbol in ACTION_ASSETS else None
     if mask is not None:
@@ -382,8 +400,12 @@ def run(deck, stop, model, activity, favicons, clipboard):
         deck.set_key_image(MOVE_KEY, move_images[False])
         move_held = False
         navigation = BankNavigation()
-        monitor_images = {"disabled": make_icon(deck, "monitor", ink=DISABLED_INK),
-                          "monitor": make_icon(deck, "monitor")}
+        monitor_images = {
+            "disabled": make_icon(deck, "monitor", ink=DISABLED_INK),
+            None: make_icon(deck, "monitor"),
+            "done": make_icon(deck, "monitor", done_glow=True),
+            "working": tuple(make_icon(deck, "monitor", background=color) for color in PI_PULSE),
+        }
         @lru_cache(maxsize=8)
         def bank_image(bank):
             return make_icon(deck, f"bank-{bank}")
@@ -402,7 +424,7 @@ def run(deck, stop, model, activity, favicons, clipboard):
         states, rendered = {}, {}
         next_refresh = 0
         acknowledge_workspace = None
-        talk_state = monitor_state = None
+        talk_state = monitor_state = remote_pi = None
         screenshot = picker = None
         print("Deck ready: workspaces, terminal, scrt and dictation", flush=True)
         while not stop.is_set() and deck.is_open():
@@ -411,16 +433,24 @@ def run(deck, stop, model, activity, favicons, clipboard):
                     break
                 snapshot = workspace_states(activity, acknowledge_workspace, favicons, navigation)
                 if snapshot is not None:
-                    states = snapshot
+                    states, remote_pi = snapshot
                     acknowledge_workspace = None
-                    mode = navigation.mode
-                    bank = navigation.offset // 9 + 1 if mode == "bank" else None
-                    if (mode, bank) != monitor_state:
-                        image = bank_image(bank) if bank is not None else monitor_images[mode]
-                        deck.set_key_image(NEXT_MONITOR_KEY, image)
-                        monitor_state = mode, bank
                 next_refresh = time.monotonic() + 0.35
             phase = int(time.monotonic() / PULSE_STEP) % PULSE_FRAMES
+            mode = navigation.mode
+            bank = navigation.offset // 9 + 1 if mode == "bank" else None
+            monitor_frame = phase if remote_pi == "working" else None
+            if (mode, bank, remote_pi, monitor_frame) != monitor_state:
+                if bank is not None:
+                    image = bank_image(bank)
+                elif mode == "monitor":
+                    image = monitor_images[remote_pi]
+                    if monitor_frame is not None:
+                        image = image[monitor_frame]
+                else:
+                    image = monitor_images["disabled"]
+                deck.set_key_image(NEXT_MONITOR_KEY, image)
+                monitor_state = mode, bank, remote_pi, monitor_frame
             for key, number in WORKSPACE_KEYS.items():
                 if number not in states:
                     continue

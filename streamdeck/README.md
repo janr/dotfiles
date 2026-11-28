@@ -12,7 +12,7 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 - **Hold Move:** Hold the bottom-right key, then tap a workspace to move the active window to the exact workspace shown.
 - **Hold Talk:** In Kitty, hold to record, then release to transcribe offline with CPU `base.en` and paste wherever you started. Plain shells are paste-only; if the same foreground Pi process is still confirmed, it also presses Enter. This replaces the clipboard. Recording cancels at five minutes or on disconnect. A red background pulses while recording and yellow while transcribing. If focus changes, the transcript goes only to the clipboard.
 - **Clipboard:** Search recent copies and put one back on the clipboard. The controller keeps up to 100 entries in a private runtime cache, generally cleared on logout. It skips entries marked sensitive if the clipboard tools expose that mark. Unmarked contents may be stored.
-- **Pi activity:** Run `/reload` in already-open Pi sessions to load the extension. The Pi tile pulses amber while working and glows green when it finishes while you're elsewhere. Only local process status is exchanged; the extension does not read prompts or results.
+- **Pi activity:** Run `/reload` in already-open Pi sessions to load the extension. The Pi tile pulses amber while working and glows green when it finishes while you're elsewhere. The Next Monitor key mirrors activity from Pi sessions on other monitors, even on hidden workspaces: amber while any are working, otherwise green for unacknowledged completions. Only local process status is exchanged; the extension does not read prompts or results.
 
 ## Local artwork
 

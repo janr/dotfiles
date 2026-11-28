@@ -18,7 +18,8 @@ class DeckTests(unittest.TestCase):
         query.side_effect = [json.dumps({"id": 10}), json.dumps([
             {"id": 1, "windows": 1}, {"id": 10, "windows": 0}, {"id": 11, "windows": 1},
         ]), json.dumps([{"workspace": {"id": 11}, "class": "Slack"}])]
-        states = deck.workspace_states()
+        states, remote_pi = deck.workspace_states()
+        self.assertIsNone(remote_pi)
         self.assertEqual(states[1], (True, False, None, None, None))
         self.assertEqual(states[2], (False, True, "slack", None, None))
         self.assertEqual(states[3], (False, False, None, None, None))
@@ -207,6 +208,56 @@ class DeckTests(unittest.TestCase):
             activity.states(clients, badges, 3, focused_address="0xdef")
             read.return_value = "done", (123, "100", 4)
             self.assertEqual(activity.states(clients, badges, 3, focused_address="0xdef"), {3: "done"})
+
+    @patch("pi_activity.foreground_pi", side_effect=lambda pid: pid + 100)
+    @patch("pi_activity.read_status")
+    @patch("deck.subprocess.check_output")
+    def test_next_monitor_tracks_hidden_pi_workspaces(self, query, read, _probe):
+        response = {
+            "activeworkspace": {"id": 1},
+            "activewindow": {"address": "0x9"},
+            "monitors": [{"id": 0, "focused": True, "activeWorkspace": {"id": 1}},
+                         {"id": 1, "focused": False, "activeWorkspace": {"id": 10}}],
+            "workspaces": [{"id": ws, "monitorID": monitor, "windows": 1}
+                           for ws, monitor in ((1, 0), (10, 1), (11, 1), (12, 1))],
+            "clients": [{"class": "kitty", "title": "π - Pi", "pid": ws,
+                         "address": f"0x{ws}", "workspace": {"id": ws}} for ws in (1, 11, 12)],
+        }
+        query.side_effect = lambda args, **_: json.dumps(response[args[-1]])
+        pi_states = {101: "working", 111: "done", 112: "working"}
+        read.side_effect = lambda pid, _: (pi_states[pid], (pid, "100", 1)) if pid in pi_states else None
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = PiActivity()
+            activity.directory = Path(tmp)
+            navigation = deck.BankNavigation()
+
+            def snapshot():
+                return deck.workspace_states(activity, navigation=navigation)
+
+            tiles, remote_pi = snapshot()
+            self.assertEqual(remote_pi, "working")
+            self.assertEqual(tiles[1][3], "working")
+            del pi_states[112]
+            self.assertEqual(snapshot()[1], "done")
+            # Focusing the other monitor hides its notification without
+            # acknowledging the hidden completion.
+            del pi_states[101]
+            response["monitors"][0]["focused"] = False
+            response["monitors"][1]["focused"] = True
+            response["activeworkspace"]["id"] = 10
+            tiles, remote_pi = snapshot()
+            self.assertIsNone(remote_pi)
+            self.assertEqual(tiles[2][3], "done")
+            response["activeworkspace"]["id"] = 11
+            response["activewindow"]["address"] = "0x11"
+            self.assertIsNone(snapshot()[0][2][3])
+            response["monitors"][0]["focused"] = True
+            response["monitors"][1]["focused"] = False
+            response["activeworkspace"]["id"] = 1
+            self.assertIsNone(snapshot()[1])
+            response["monitors"].pop()
+            pi_states[112] = "working"
+            self.assertIsNone(snapshot()[1])
 
     @patch("deck.subprocess.check_output")
     def test_next_monitor_dispatch_and_single_monitor_noop(self, invoke):
