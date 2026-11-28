@@ -27,6 +27,12 @@ from zen_favicons import ZenFavicons, render_icon
 
 HOME = Path.home()
 ASSETS = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "hypr-streamdeck/assets"
+BUNDLED_ASSETS = Path(__file__).with_name("assets")
+
+
+def asset_path(name):
+    override = ASSETS / name
+    return override if override.is_file() else BUNDLED_ASSETS / name
 WORKSPACES = str(HOME / ".config/hypr/scripts/awesome-workspaces")
 SCREENSHOT = str(HOME / ".local/bin/scrt")
 WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
@@ -176,7 +182,7 @@ def number_font(size):
 @lru_cache(maxsize=1)
 def pi_logo():
     try:
-        with Image.open(ASSETS / "pi.png") as logo:
+        with Image.open(asset_path("pi.png")) as logo:
             return logo.convert("RGBA").resize((35, 35), Image.Resampling.LANCZOS)
     except OSError:
         logo = Image.new("RGBA", (35, 35))
@@ -264,7 +270,7 @@ ACTION_ASSETS = {"camera": "photo-camera.png", "terminal": "terminals.png",
 @lru_cache(maxsize=len(ACTION_ASSETS))
 def action_mask(symbol):
     try:
-        with Image.open(ASSETS / ACTION_ASSETS[symbol]) as source:
+        with Image.open(asset_path(ACTION_ASSETS[symbol])) as source:
             alpha = source.convert("RGBA").getchannel("A")
             if alpha.getbbox():
                 alpha = alpha.crop(alpha.getbbox())

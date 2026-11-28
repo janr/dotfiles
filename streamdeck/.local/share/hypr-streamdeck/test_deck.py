@@ -77,6 +77,7 @@ class DeckTests(unittest.TestCase):
 
     def test_builtin_action_icons_work_without_downloads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deck, "ASSETS", Path(tmp)), \
+             patch.object(deck, "BUNDLED_ASSETS", Path(tmp)), \
              patch("deck.native_key", side_effect=lambda _, image: image):
             deck.action_mask.cache_clear()
             deck.pi_logo.cache_clear()

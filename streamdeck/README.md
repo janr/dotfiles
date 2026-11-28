@@ -16,7 +16,7 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 
 ## Local artwork
 
-Built-in icons work out of the box. To reproduce the custom layout, copy your existing overrides to the other machine, or get the artwork from the sources below under their applicable terms. Save the transparent PNGs under these names in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`).
+The package includes the artwork below. To override an icon on one machine, save a transparent PNG with the same filename in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`).
 
 | Key | Override filename | Artwork source |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ Built-in icons work out of the box. To reproduce the custom layout, copy your ex
 | Hold Move | `move-right.png` | [Flaticon move, #10515829](https://www.flaticon.com/icon/10515829) |
 | Pi workspace | `pi.png` | [Pi press kit](https://pi.dev/press-kit); export the SVG to a transparent PNG cropped to the drawing |
 
-Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart with `~/.local/bin/hypr-streamdeck-start` after changing the files. Third-party images are not distributed in dotfiles.
+Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart with `~/.local/bin/hypr-streamdeck-start` after changing the files.
 
 ## Optional Zen favicons
 
