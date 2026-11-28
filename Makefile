@@ -19,6 +19,25 @@ UDEV_RULES_DIR := /etc/udev/rules.d
 RMAPI_VERSION := v0.0.35
 RMAPI_DIR := $(TARGET)/.local/share/remarkable-push/bin
 RMAPI := $(RMAPI_DIR)/rmapi
+STREAMDECK_SRC := streamdeck/.local/share/hypr-streamdeck
+STREAMDECK_VENV := $(TARGET)/.local/state/hypr-streamdeck/venv
+STREAMDECK_PYTHON ?= python3
+
+.PHONY: install-streamdeck remove-streamdeck
+install-streamdeck:
+	$(STREAMDECK_PYTHON) -m venv "$(STREAMDECK_VENV)"
+	"$(STREAMDECK_VENV)/bin/python" -m pip install -r "$(STREAMDECK_SRC)/requirements.txt"
+	"$(STREAMDECK_VENV)/bin/python" -c 'from faster_whisper import WhisperModel; WhisperModel("base.en", device="cpu", compute_type="int8")'
+	$(STOW) --no-folding -t "$(TARGET)" streamdeck
+	$(SYSTEMCTL_USER) daemon-reload
+	@printf '%s\n' 'Run ~/.local/bin/hypr-streamdeck-start from Hyprland to start now.'
+
+remove-streamdeck:
+	-$(SYSTEMCTL_USER) stop hypr-streamdeck.service
+	$(STOW) -D --no-folding -t "$(TARGET)" streamdeck
+	$(SYSTEMCTL_USER) daemon-reload
+
+.DEFAULT_GOAL := install
 
 .PHONY: install install-ubuntu install-cachyos install-mic-pedal install-mic-pedal-udev remove remove-cachyos dry-run dry-run-ubuntu dry-run-cachyos restow setup-remarkable remarkable-auth remove-remarkable
 

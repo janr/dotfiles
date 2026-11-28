@@ -200,6 +200,38 @@ it does nothing when the interface is disconnected. `make install-cachyos`
 reloads the systemd user manager and enables and starts the timer automatically;
 `make remove-cachyos` disables it before removing the Stow links.
 
+### Stream Deck (optional)
+
+For an Elgato Stream Deck with a 3×5 key layout, install the base Hyprland
+profile first, then install the `streamdeck` package explicitly. It is not
+part of the normal Stow package list and does not replace `mic-pedal`.
+
+Install the system dependencies for your OS:
+
+```sh
+# CachyOS
+sudo pacman -S --needed python hidapi cairo pipewire wl-clipboard cliphist wofi ttf-dejavu libnotify
+# Ubuntu
+sudo apt install python3-venv libhidapi-libusb0 libcairo2 pipewire-bin wl-clipboard cliphist wofi fonts-dejavu-core libnotify-bin
+```
+
+From the dotfiles checkout, run this in a Hyprland terminal:
+
+```sh
+make install-streamdeck
+~/.local/bin/hypr-streamdeck-start
+```
+
+The install creates a private Python environment under `~/.local/state`,
+gets the local Whisper `base.en` model, and Stows the controller, user service,
+and Pi extension. After installation, the Hyprland autostart hook starts the
+service on login. Use one controller per Deck. If the device is not picked up,
+check `lsusb` and the active user's USB device ACL; the installer does not
+change device permissions or run the controller as root.
+
+See [the Stream Deck guide](streamdeck/README.md) for layout, local artwork,
+Zen favicons, and troubleshooting.
+
 ### Microphone footswitch
 
 The CachyOS profile includes `mic-pedal`, a user service for a momentary USB

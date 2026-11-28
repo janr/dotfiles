@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+app="$HOME/.local/share/hypr-streamdeck"
+python="$HOME/.local/state/hypr-streamdeck/venv/bin/python"
+if [ ! -x "$python" ]; then
+    printf '%s\n' 'Run make install-streamdeck in dotfiles first.' >&2
+    exit 1
+fi
+if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    printf '%s\n' 'Start the Stream Deck from a Hyprland session.' >&2
+    exit 1
+fi
+if [ "${1:-}" = --run ]; then
+    exec "$python" "$app/deck.py"
+fi
+systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY
+if [ -n "${HYPR_WORKSPACE_API:-}" ]; then
+    systemctl --user import-environment HYPR_WORKSPACE_API
+fi
+exec systemctl --user restart hypr-streamdeck.service

@@ -1,0 +1,218 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import deck
+import dictation
+from pi_activity import PiActivity
+from workspace_apps import foreground_pi, workspace_badges
+from zen_favicons import match_windows, render_icon
+
+
+class DeckTests(unittest.TestCase):
+    @patch("deck.subprocess.check_output")
+    def test_occupancy_in_focused_bank(self, query):
+        query.side_effect = [json.dumps({"id": 10}), json.dumps([
+            {"id": 1, "windows": 1}, {"id": 10, "windows": 0}, {"id": 11, "windows": 1},
+        ]), json.dumps([{"workspace": {"id": 11}, "class": "Slack"}])]
+        states = deck.workspace_states()
+        self.assertEqual(states[1], (True, False, None, None, None))
+        self.assertEqual(states[2], (False, True, "slack", None, None))
+        self.assertEqual(states[3], (False, False, None, None, None))
+
+    def test_bank_navigation_only_with_one_monitor_and_surviving_windows(self):
+        nav = deck.BankNavigation()
+        nav.update(3, {3, 12, 21}, 3)
+        self.assertEqual(nav.mode, "monitor")
+        nav.cycle()
+        self.assertEqual(nav.offset, 0)
+        nav.update(3, {3, 12, 21}, 1)
+        self.assertEqual(nav.mode, "bank")
+        nav.cycle()
+        self.assertEqual(nav.offset + 3, 12)
+        nav.update(3, {3, 12, 21}, 1)
+        self.assertEqual(nav.offset, 9)
+        nav.cycle()
+        self.assertEqual(nav.offset + 3, 21)
+        nav.cycle()
+        self.assertEqual(nav.offset, 0)
+        nav.update(12, {3, 12}, 1)
+        self.assertEqual(nav.offset, 9)
+        nav.cycle()
+        self.assertEqual(nav.offset, 0)
+        nav.update(12, {3, 12}, 2)
+        self.assertEqual((nav.mode, nav.offset), ("monitor", 9))
+        nav.update(3, {3}, 1)
+        self.assertEqual((nav.mode, nav.offset), ("disabled", 0))
+
+    @patch("deck.subprocess.check_output", return_value="ok\n")
+    def test_focus_exact_workspace_id(self, invoke):
+        for api, args in (("legacy", ["workspace", "12"]),
+                          ("lua", ['hl.dsp.focus({ workspace = "12" })'])):
+            with self.subTest(api=api), patch.dict("os.environ", {"HYPR_WORKSPACE_API": api}):
+                self.assertTrue(deck.dispatch_focus("workspace", 12))
+                invoke.assert_called_with(["hyprctl", "dispatch", *args], text=True, timeout=1)
+
+    @patch("deck.subprocess.check_output", return_value="ok\n")
+    def test_move_dispatch_uses_exact_workspace_in_previewed_bank(self, invoke):
+        nav = deck.BankNavigation()
+        nav.update(3, {3, 12}, 1)
+        nav.cycle()
+        for api, args in (("legacy", ["movetoworkspace", "12"]),
+                          ("lua", ['hl.dsp.window.move({ workspace = "12" })'])):
+            with self.subTest(api=api), patch.dict("os.environ", {"HYPR_WORKSPACE_API": api}):
+                self.assertTrue(deck.move_window(nav.offset + 3))
+                invoke.assert_called_with(["hyprctl", "dispatch", *args], text=True, timeout=1)
+
+    @patch("dictation.subprocess.check_output", return_value="ok\n")
+    def test_lua_dictation_shortcut_targets_original_window(self, invoke):
+        with patch.dict("os.environ", {"HYPR_WORKSPACE_API": "lua"}):
+            self.assertTrue(dictation.shortcut(("0xabc", 123), "", "Return"))
+        invoke.assert_called_once_with(
+            ["hyprctl", "dispatch", 'hl.dsp.send_shortcut({ mods = "", key = "Return", window = "address:0xabc" })'],
+            text=True, timeout=2,
+        )
+
+    def test_builtin_action_icons_work_without_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deck, "ASSETS", Path(tmp)), \
+             patch("deck.native_key", side_effect=lambda _, image: image):
+            deck.action_mask.cache_clear()
+            deck.pi_logo.cache_clear()
+            try:
+                for symbol in deck.ACTION_ASSETS:
+                    image = deck.make_icon(None, symbol)
+                    self.assertGreater(len(image.getcolors()), 1)
+                self.assertIsNotNone(deck.pi_logo().getbbox())
+            finally:
+                deck.action_mask.cache_clear()
+                deck.pi_logo.cache_clear()
+
+    def test_zen_favicon_matches_unique_window_titles_only(self):
+        windows = [
+            {"class": "app.zen_browser.zen", "title": "First — Zen Browser", "workspace": {"id": 1}},
+            {"class": "zen", "title": "Second — Zen Browser", "workspace": {"id": 2}},
+        ]
+        tabs = [("First", "https://first.test/icon"), ("Second", "https://second.test/icon")]
+        self.assertEqual(match_windows(windows, tabs, {1, 2}), {1: tabs[0][1], 2: tabs[1][1]})
+        self.assertEqual(match_windows(windows, tabs + [("First", "")], {1, 2}), {2: tabs[1][1]})
+
+    def test_zen_renders_inline_svg_and_ignores_non_image_urls(self):
+        icon = render_icon('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" '
+                           'width="16" height="16"><rect width="16" height="16" fill="red"/></svg>', 0)
+        self.assertEqual(icon.getpixel((18, 18)), (255, 0, 0, 255))
+        self.assertIsNone(render_icon("file:///etc/passwd", 0))
+
+    @patch("pi_activity.foreground_pi", return_value=123)
+    @patch("pi_activity.read_status")
+    def test_pi_activity_latches_until_workspace_visit(self, read, _probe):
+        with tempfile.TemporaryDirectory() as tmp:
+            activity = PiActivity()
+            activity.directory = Path(tmp)
+            clients = [{"class": "kitty", "pid": 9, "address": "0xabc", "workspace": {"id": 3}}]
+            badges = {3: "pi"}
+            read.return_value = "working", (123, "100", 1)
+            self.assertEqual(activity.states(clients, badges, 1), {3: "working"})
+            read.return_value = "done", (123, "100", 1)
+            self.assertEqual(activity.states(clients, badges, 1), {3: "done"})
+            self.assertEqual(activity.states(clients, badges, 3), {})
+            self.assertEqual(activity.states(clients, badges, 1), {})
+            read.return_value = "done", (123, "100", 2)
+            self.assertEqual(activity.states(clients, badges, 1), {3: "done"})
+            activity.states(clients, badges, 3, focused_address="0xabc")
+            read.return_value = "done", (123, "100", 3)
+            self.assertEqual(activity.states(clients, badges, 3, focused_address="0xabc"), {})
+            self.assertEqual(activity.states(clients, badges, 1), {})
+            # Completion in an unfocused terminal on the same workspace is still new.
+            activity.states(clients, badges, 3, focused_address="0xdef")
+            read.return_value = "done", (123, "100", 4)
+            self.assertEqual(activity.states(clients, badges, 3, focused_address="0xdef"), {3: "done"})
+
+    @patch("deck.subprocess.check_output")
+    def test_next_monitor_dispatch_and_single_monitor_noop(self, invoke):
+        invoke.return_value = '[{"name": "eDP-1", "focused": true}]'
+        deck.focus_next_monitor()
+        invoke.assert_called_once_with(["hyprctl", "-j", "monitors"], timeout=0.5)
+        for api, expected in (("lua", ['hl.dsp.focus({ monitor = "+1" })']),
+                              ("legacy", ["focusmonitor", "+1"])):
+            with self.subTest(api=api), patch.dict("os.environ", {"HYPR_WORKSPACE_API": api}):
+                invoke.side_effect = ['[{"name": "eDP-1"}, {"name": "DP-1"}]', "ok\n"]
+                deck.focus_next_monitor()
+                invoke.assert_called_with(["hyprctl", "dispatch", *expected], text=True, timeout=1)
+
+    @patch("workspace_apps.foreground_pi", return_value=True)
+    def test_shared_kitty_pid_does_not_spill_pi_badge_to_other_workspace(self, probe):
+        badges = workspace_badges([
+            {"workspace": {"id": 1}, "class": "kitty", "pid": 9, "title": "π - testing"},
+            {"workspace": {"id": 2}, "class": "kitty", "pid": 9, "title": "shell"},
+        ], {1, 2})
+        self.assertEqual(badges, {1: "pi", 2: "kitty"})
+        probe.assert_not_called()
+
+    def test_pi_probe_checks_foreground_group(self):
+        with tempfile.TemporaryDirectory() as temp:
+            proc = Path(temp)
+            parent = proc / "100/task/100"
+            parent.mkdir(parents=True)
+            (parent / "children").write_text("200")
+            child = proc / "200"
+            child.mkdir()
+            stat = child / "stat"
+            stat.write_text("200 (pi) S 100 200 100 1 200\n")
+            self.assertTrue(foreground_pi(100, proc))
+            stat.write_text("200 (pi) S 100 200 100 1 100\n")
+            self.assertFalse(foreground_pi(100, proc))
+
+    @patch("dictation.subprocess.check_output", return_value="ok\n")
+    @patch("dictation.subprocess.run")
+    @patch("dictation.focused_kitty", return_value=("0xabc", 123))
+    def test_paste_only_to_original_terminal(self, focus, copy, dispatch):
+        text = "Some test words."
+        dictation.paste_or_copy(text, ("0xabc", 123))
+        self.assertEqual(copy.call_args.kwargs["input"], text)
+        self.assertEqual(dispatch.call_args.args[0][-1], "CTRL SHIFT,V,address:0xabc")
+        dispatch.reset_mock()
+        focus.return_value = ("0xdef", 456)
+        with patch("dictation.notify") as notify:
+            dictation.paste_or_copy(text, ("0xabc", 123))
+        dispatch.assert_not_called()
+        notify.assert_called_once()
+
+    @patch("dictation.time.sleep")
+    @patch("dictation.subprocess.run")
+    @patch("dictation.shortcut", return_value=True)
+    @patch("dictation.focused_kitty", return_value=("0xabc", 123))
+    @patch("dictation.pi_in_terminal", return_value=456)
+    def test_submit_after_paste_only_in_same_pi_process(self, pi, focus, shortcut, _copy, _sleep):
+        target = ("0xabc", 123)
+        dictation.paste_or_copy("Prompt.", target, pi_pid=456)
+        self.assertEqual([c.args for c in shortcut.call_args_list], [
+            (target, "CTRL SHIFT", "V"), (target, "", "Return"),
+        ])
+        shortcut.reset_mock()
+        pi.return_value = None
+        dictation.paste_or_copy("Prompt.", target, pi_pid=456)
+        shortcut.assert_called_once_with(target, "CTRL SHIFT", "V")
+
+    @patch("dictation.pi_in_terminal", return_value=None)
+    @patch("dictation.focused_kitty", return_value=("0xabc", 123))
+    @patch("dictation.subprocess.Popen")
+    def test_capture_on_press_and_cancel_on_close(self, popen, _focus, _pi):
+        proc = popen.return_value
+        proc.poll.return_value = None
+        proc.wait.return_value = 1
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"XDG_RUNTIME_DIR": tmp}):
+            task = dictation.Dictation(None)
+            task.press()
+            task.press()
+            self.assertEqual(task.state, "recording")
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0][0], "pw-record")
+            task.close()
+            proc.send_signal.assert_called_once_with(dictation.signal.SIGINT)
+            self.assertFalse(task.path.parent.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

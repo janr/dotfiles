@@ -1,0 +1,10 @@
+[Unit]
+Description=Stream Deck controller for Hyprland
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/hypr-streamdeck-start --run
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PATH=%h/.local/kitty.app/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=3

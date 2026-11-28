@@ -1,0 +1,10 @@
+{
+  "manifest_version": 2,
+  "name": "Stream Deck Zen Favicons",
+  "version": "1.0.0",
+  "description": "Share active-tab favicon references with your local Stream Deck controller.",
+  "permissions": ["tabs", "http://127.0.0.1/*"],
+  "incognito": "not_allowed",
+  "background": {"scripts": ["config.js", "background.js"]},
+  "browser_specific_settings": {"gecko": {"id": "hypr-streamdeck-favicon@local.invalid"}}
+}

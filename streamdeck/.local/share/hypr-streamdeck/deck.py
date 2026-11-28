@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""Hyprland layout for a 3×5 Elgato Stream Deck."""
+
+import json
+import math
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from StreamDeck.DeviceManager import DeviceManager
+from StreamDeck.ImageHelpers import PILHelper
+from StreamDeck.Transport.Transport import TransportError
+
+from clipboard_history import ClipboardHistory
+from dictation import Dictation, load_model, notify
+from hypr_api import uses_lua
+from pi_activity import PiActivity
+from workspace_apps import workspace_badges
+from zen_favicons import ZenFavicons, render_icon
+
+HOME = Path.home()
+ASSETS = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "hypr-streamdeck/assets"
+WORKSPACES = str(HOME / ".config/hypr/scripts/awesome-workspaces")
+SCREENSHOT = str(HOME / ".local/bin/scrt")
+WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
+TERMINAL_KEY, SCREENSHOT_KEY, TALK_KEY, NEXT_MONITOR_KEY, CLIPBOARD_KEY, MOVE_KEY = 3, 8, 4, 9, 13, 14
+GRAPHITE, SILVER = "#131519", "#d4d7de"
+SLOT_STYLE = {
+    # (active, occupied): (background, foreground, edge glow)
+    (False, False): ("#090a0c", "#545963", None),
+    (False, True): (GRAPHITE, SILVER, None),
+    (True, False): ("#0e1116", "#8d9cb0", "#445c79"),
+    (True, True): ("#151d27", "#e2ebf7", "#688db5"),
+}
+NUMBER_FONT = Path("/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf")
+FALLBACK_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+PULSE_FRAMES = 10
+
+
+def pulse_colors(low, high):
+    def mix(frame):
+        weight = (1 + math.cos(2 * math.pi * frame / PULSE_FRAMES)) / 2
+        return tuple(round(a + (b - a) * weight) for a, b in zip(low, high))
+
+    return tuple(mix(frame) for frame in range(PULSE_FRAMES))
+
+
+REC_PULSE = pulse_colors((26, 20, 23), (56, 28, 34))
+TRANSCRIBE_PULSE = pulse_colors((27, 25, 20), (63, 54, 27))
+PI_PULSE = pulse_colors((26, 23, 20), (51, 37, 24))
+PI_DONE_GLOW = (62, 154, 101)
+PI_LOGO_POSITION = (18, 18)
+PULSE_STEP = 0.18
+
+
+def bank_offset(workspace):
+    return ((max(workspace, 1) - 1) // 9) * 9
+
+
+class BankNavigation:
+    active = 1
+    monitors = 0
+    banks = (0,)
+    preview = None
+
+    @property
+    def offset(self):
+        return bank_offset(self.active) if self.preview is None else self.preview
+
+    @property
+    def mode(self):
+        if self.monitors > 1:
+            return "monitor"
+        return "bank" if self.monitors == 1 and len(self.banks) > 1 else "disabled"
+
+    def update(self, active, occupied, monitors):
+        self.banks = tuple(sorted({0, bank_offset(active)} |
+                                  {bank_offset(ws) for ws in occupied if 1 <= ws <= 27}))
+        if active != self.active or monitors != 1 or self.preview not in self.banks:
+            self.preview = None
+        self.active, self.monitors = active, monitors
+
+    def cycle(self):
+        if self.mode == "bank":
+            self.preview = self.banks[(self.banks.index(self.offset) + 1) % len(self.banks)]
+
+
+def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, navigation=None):
+    def query(command):
+        return json.loads(subprocess.check_output(["hyprctl", "-j", command], timeout=0.5))
+
+    try:
+        active = query("activeworkspace")["id"]
+        # The dotfiles assign nine consecutive workspaces to each monitor bank.
+        occupied = {ws["id"] for ws in query("workspaces") if ws["windows"] > 0}
+        if navigation is not None:
+            navigation.update(active, occupied, len(query("monitors")))
+        offset = navigation.offset if navigation is not None else bank_offset(active)
+        ids = {offset + slot for slot in WORKSPACE_KEYS.values()}
+        try:
+            clients = query("clients")
+            badges = workspace_badges(clients, occupied & (ids | {active}))
+        except (subprocess.SubprocessError, ValueError, OSError):
+            clients, badges = [], {}
+        statuses = {}
+        if activity is not None:
+            focused_address = None
+            if badges.get(active) == "pi":
+                try:
+                    focused_address = query("activewindow").get("address")
+                except (subprocess.SubprocessError, ValueError, OSError):
+                    pass
+            statuses = activity.states(clients, badges, active,
+                                       acknowledge_workspace == active, focused_address)
+        icons = (favicons.match(clients, {ws for ws, app in badges.items() if app == "zen"})
+                 if favicons is not None else {})
+        return {slot: (offset + slot == active, offset + slot in occupied,
+                       badges.get(offset + slot), statuses.get(offset + slot), icons.get(offset + slot))
+                for slot in WORKSPACE_KEYS.values()}
+    except (subprocess.SubprocessError, ValueError, KeyError, OSError):
+        return None
+
+
+def has_next_monitor():
+    return len(json.loads(subprocess.check_output(["hyprctl", "-j", "monitors"], timeout=0.5))) > 1
+
+
+def focus_next_monitor():
+    if has_next_monitor():
+        dispatch_focus("monitor", "+1")
+
+
+def dispatch_focus(kind, target):
+    command = "focusmonitor" if kind == "monitor" else "workspace"
+    return dispatch_workspace_action(command, "focus", kind, target)
+
+
+def move_window(target):
+    return dispatch_workspace_action("movetoworkspace", "window.move", "workspace", target)
+
+
+def dispatch_workspace_action(legacy, lua, field, target):
+    args = [f"hl.dsp.{lua}({{ {field} = {json.dumps(str(target))} }})"] if uses_lua() else [legacy, str(target)]
+    reply = subprocess.check_output(["hyprctl", "dispatch", *args], text=True, timeout=1)
+    if reply.strip() != "ok":
+        print(f"{legacy}: {reply.strip()}", flush=True)
+        return False
+    return True
+
+
+def native_key(deck, image):
+    image = image.resize(deck.key_image_format()["size"], Image.Resampling.LANCZOS)
+    return PILHelper.to_native_key_format(deck, image)
+
+
+@lru_cache(maxsize=8)
+def number_font(size):
+    for path in (NUMBER_FONT, FALLBACK_FONT):
+        try:
+            return ImageFont.truetype(str(path), size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size=size)
+
+
+@lru_cache(maxsize=1)
+def pi_logo():
+    try:
+        with Image.open(ASSETS / "pi.png") as logo:
+            return logo.convert("RGBA").resize((35, 35), Image.Resampling.LANCZOS)
+    except OSError:
+        logo = Image.new("RGBA", (35, 35))
+        centered_text(ImageDraw.Draw(logo), "π", 17.5, 17.5, 37, SILVER)
+        return logo
+
+
+def centered_text(draw, text, x, y, size, ink):
+    font = number_font(size)
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    draw.text((x - (left + right) / 2, y - (top + bottom) / 2), text, font=font, fill=ink)
+
+
+@lru_cache(maxsize=1)
+def pi_glow_mask():
+    # Let the halo reach the side edges but keep the corners dark.
+    mask = Image.new("L", (72, 72))
+    mask.putdata([
+        round(180 * max(0.0, 1 - (math.hypot(x - 35.5, y - 35.5) / 48) ** 2) ** 1.5)
+        for y in range(72) for x in range(72)
+    ])
+    # Reserve dark space around the logo so green doesn't tint its soft edges.
+    silhouette = Image.new("L", mask.size)
+    silhouette.paste(pi_logo().getchannel("A"), PI_LOGO_POSITION)
+    clearance = silhouette.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.GaussianBlur(3))
+    clearance = ImageChops.lighter(clearance, silhouette.point(lambda a: 255 if a else 0))
+    return ImageChops.multiply(mask, ImageChops.invert(clearance))
+
+
+@lru_cache(maxsize=1)
+def active_edge_mask():
+    mask = Image.new("L", (72, 72))
+    # Blend both edge fades where they meet instead of picking the nearest
+    # edge, which leaves a diagonal crease in each corner.
+    fade = [max(0, 1 - min(i, 71 - i) / 16) ** 2 for i in range(72)]
+    mask.putdata([
+        round(50 * (1 - (1 - horizontal) * (1 - vertical)))
+        for vertical in fade for horizontal in fade
+    ])
+    return mask
+
+
+def make_workspace(deck, slot, active, occupied, badge, status, favicon, phase):
+    color, ink, edge = SLOT_STYLE[active, occupied]
+    if badge == "pi" and status == "working":
+        color = PI_PULSE[phase]
+    image = Image.new("RGB", (72, 72), color)
+    if badge == "pi" and status == "done":
+        image.paste(PI_DONE_GLOW, (0, 0, 72, 72), pi_glow_mask())
+    if edge:
+        image.paste(edge, (0, 0, 72, 72), active_edge_mask())
+    draw = ImageDraw.Draw(image)
+    if badge is None:
+        centered_text(draw, str(slot), 36, 36, 37, ink)
+    elif badge == "kitty":
+        draw.line([(20, 27), (30, 35), (20, 43)], fill=ink, width=3)
+        draw.line((34, 43, 51, 43), fill=ink, width=3)
+    else:
+        if badge == "pi":
+            logo = pi_logo()
+            image.paste(logo, PI_LOGO_POSITION, logo)
+        elif badge == "zen":
+            icon = render_icon(*favicon) if favicon else None
+            if icon is not None:
+                image.paste(icon, ((72 - icon.width) // 2, (72 - icon.height) // 2), icon)
+            else:
+                for radius, stroke in ((17, 3), (11, 2), (6, 2)):
+                    draw.ellipse((36 - radius, 36 - radius, 36 + radius, 36 + radius),
+                                 outline=ink, width=stroke)
+        elif badge == "slack":
+            # The four capsule-and-dot pairs of the Slack mark, in monochrome.
+            for shape in ((18, 29, 33, 34), (28, 19, 33, 24)):
+                box = shape
+                for _ in range(4):
+                    draw.rounded_rectangle(box, radius=3, fill=ink)
+                    left, top, right, bottom = box
+                    box = (72 - bottom, left, 72 - top, right)
+    return native_key(deck, image)
+
+
+ACTION_ASSETS = {"camera": "photo-camera.png", "terminal": "terminals.png",
+                 "mic": "microphone.png", "clipboard": "list.png", "move": "move-right.png"}
+
+
+@lru_cache(maxsize=len(ACTION_ASSETS))
+def action_mask(symbol):
+    try:
+        with Image.open(ASSETS / ACTION_ASSETS[symbol]) as source:
+            alpha = source.convert("RGBA").getchannel("A")
+            if alpha.getbbox():
+                alpha = alpha.crop(alpha.getbbox())
+                alpha.thumbnail((44, 44), Image.Resampling.LANCZOS)
+                return alpha
+    except OSError:
+        pass
+    return None
+
+
+def make_icon(deck, symbol, ink=SILVER, background=GRAPHITE):
+    image = Image.new("RGB", (72, 72), background)
+    draw = ImageDraw.Draw(image)
+    mask = action_mask(symbol) if symbol in ACTION_ASSETS else None
+    if mask is not None:
+        x, y = (72 - mask.width) // 2, (72 - mask.height) // 2
+        image.paste(ink, (x, y, x + mask.width, y + mask.height), mask)
+    elif symbol == "camera":
+        draw.rounded_rectangle((14, 23, 58, 53), radius=5, outline=ink, width=3)
+        draw.rectangle((24, 19, 37, 25), fill=ink)
+        draw.ellipse((27, 29, 45, 47), outline=ink, width=3)
+    elif symbol == "terminal":
+        draw.rounded_rectangle((13, 19, 59, 53), radius=5, outline=ink, width=3)
+        centered_text(draw, ">_", 36, 35, 22, ink)
+    elif symbol == "mic":
+        draw.rounded_rectangle((28, 18, 44, 46), radius=8, outline=ink, width=3)
+        draw.arc((21, 24, 51, 53), 0, 180, fill=ink, width=3)
+    elif symbol == "clipboard":
+        draw.rounded_rectangle((20, 19, 52, 56), radius=4, outline=ink, width=3)
+        draw.rounded_rectangle((28, 14, 44, 24), radius=3, fill=background, outline=ink, width=3)
+        draw.line((28, 34, 44, 34), fill=ink, width=2)
+        draw.line((28, 43, 44, 43), fill=ink, width=2)
+    elif symbol == "move":
+        draw.rectangle((15, 22, 43, 50), outline=ink, width=3)
+        draw.line((30, 36, 58, 36), fill=ink, width=3)
+        draw.line([(49, 27), (58, 36), (49, 45)], fill=ink, width=3)
+    elif symbol.startswith("bank-"):
+        draw.rounded_rectangle((15, 22, 49, 49), radius=4, outline=ink, width=2)
+        draw.line((53, 28, 53, 50, 49, 54, 22, 54), fill=ink, width=2)
+        centered_text(draw, symbol[5:], 32, 35, 17, ink)
+    elif symbol == "monitor":
+        draw.rounded_rectangle((17, 21, 53, 46), radius=4, outline=ink, width=3)
+        draw.line((35, 46, 35, 52), fill=ink, width=3)
+        draw.line((27, 52, 43, 52), fill=ink, width=3)
+        draw.line((27, 33, 43, 33), fill=ink, width=3)
+        draw.line([(37, 27), (43, 33), (37, 39)], fill=ink, width=3)
+    else:
+        raise ValueError(f"Unknown icon: {symbol}")
+    return native_key(deck, image)
+
+
+def run(deck, stop, model, activity, favicons, clipboard):
+    presses = queue.Queue()
+    dictation = None
+    deck.open()
+    try:
+        if model is not None:
+            dictation = Dictation(model)
+        deck.reset()
+        deck.set_brightness(45)
+        @lru_cache(maxsize=96)
+        def workspace_image(slot, state, phase):
+            return make_workspace(deck, slot, *state, phase)
+
+        deck.set_key_image(TERMINAL_KEY, make_icon(deck, "terminal"))
+        deck.set_key_image(SCREENSHOT_KEY, make_icon(deck, "camera"))
+        deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=SILVER if clipboard.available else "#545963"))
+        move_images = {False: make_icon(deck, "move"),
+                       True: make_icon(deck, "move", background="#35465a")}
+        deck.set_key_image(MOVE_KEY, move_images[False])
+        move_held = False
+        navigation = BankNavigation()
+        monitor_images = {"disabled": make_icon(deck, "monitor", ink="#545963"),
+                          "monitor": make_icon(deck, "monitor")}
+        @lru_cache(maxsize=8)
+        def bank_image(bank):
+            return make_icon(deck, f"bank-{bank}")
+        talk_images = {
+            "idle": make_icon(deck, "mic"),
+            "recording": tuple(make_icon(deck, "mic", background=color) for color in REC_PULSE),
+            "transcribing": tuple(make_icon(deck, "mic", background=color) for color in TRANSCRIBE_PULSE),
+            "unavailable": make_icon(deck, "mic", ink="#545963"),
+        }
+
+        def on_key(_deck, key, down):
+            if down or key in (TALK_KEY, MOVE_KEY):
+                presses.put((key, down))
+
+        deck.set_key_callback(on_key)
+        states, rendered = {}, {}
+        next_refresh = 0
+        acknowledge_workspace = None
+        talk_state = monitor_state = None
+        screenshot = picker = None
+        print("Deck ready: workspaces, terminal, scrt and dictation", flush=True)
+        while not stop.is_set() and deck.is_open():
+            if time.monotonic() >= next_refresh:
+                if not deck.connected():
+                    break
+                snapshot = workspace_states(activity, acknowledge_workspace, favicons, navigation)
+                if snapshot is not None:
+                    states = snapshot
+                    acknowledge_workspace = None
+                    mode = navigation.mode
+                    bank = navigation.offset // 9 + 1 if mode == "bank" else None
+                    if (mode, bank) != monitor_state:
+                        image = bank_image(bank) if bank is not None else monitor_images[mode]
+                        deck.set_key_image(NEXT_MONITOR_KEY, image)
+                        monitor_state = mode, bank
+                next_refresh = time.monotonic() + 0.35
+            phase = int(time.monotonic() / PULSE_STEP) % PULSE_FRAMES
+            for key, number in WORKSPACE_KEYS.items():
+                if number not in states:
+                    continue
+                state = states[number]
+                frame = phase if state[3] == "working" else 0
+                if rendered.get(number) != (state, frame):
+                    deck.set_key_image(key, workspace_image(number, state, frame))
+                    rendered[number] = state, frame
+            if dictation is not None:
+                dictation.tick()
+            state = dictation.state if dictation is not None else "unavailable"
+            frame = phase if state in ("recording", "transcribing") else None
+            if (state, frame) != talk_state:
+                image = talk_images[state] if frame is None else talk_images[state][frame]
+                deck.set_key_image(TALK_KEY, image)
+                talk_state = state, frame
+            try:
+                key, down = presses.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if stop.is_set() or not deck.is_open():
+                break
+            try:
+                if key == MOVE_KEY:
+                    if move_held != down:
+                        move_held = down
+                        deck.set_key_image(MOVE_KEY, move_images[move_held])
+                elif key == TALK_KEY:
+                    if dictation is not None:
+                        dictation.press() if down else dictation.release()
+                    elif down:
+                        notify("Local Whisper model not available.")
+                elif key == NEXT_MONITOR_KEY:
+                    if navigation.mode == "monitor":
+                        focus_next_monitor()
+                    else:
+                        navigation.cycle()
+                    next_refresh = 0
+                elif key in WORKSPACE_KEYS and states:
+                    slot = WORKSPACE_KEYS[key]
+                    target = navigation.offset + slot
+                    if move_held and navigation.monitors:
+                        move_window(target)
+                    elif navigation.monitors > 1:
+                        subprocess.run([WORKSPACES, "switch", str(slot)], check=True, timeout=3)
+                        acknowledge_workspace = target
+                    elif navigation.monitors == 1 and dispatch_focus("workspace", target):
+                        acknowledge_workspace = target
+                    next_refresh = 0
+                elif key == CLIPBOARD_KEY and clipboard.available and (picker is None or picker.poll() is not None):
+                    picker = subprocess.Popen([sys.executable, str(Path(__file__).with_name("clipboard_history.py"))])
+                elif key == TERMINAL_KEY:
+                    subprocess.Popen([WORKSPACES, "open-terminal-first-empty", "kitty"])
+                elif key == SCREENSHOT_KEY and (screenshot is None or screenshot.poll() is not None):
+                    screenshot = subprocess.Popen([SCREENSHOT])
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                print(f"Button {key + 1}: {exc}", flush=True)
+    finally:
+        try:
+            if dictation is not None:
+                dictation.close()
+        finally:
+            try:
+                if deck.is_open() and deck.connected():
+                    deck.reset()
+            finally:
+                deck.close()
+
+
+def main():
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    manager = DeviceManager()
+    try:
+        model = load_model()
+        print("Offline Whisper base.en ready", flush=True)
+    except Exception as exc:
+        print(f"Local dictation unavailable: {exc}", flush=True)
+        model = None
+    activity = PiActivity()
+    favicons = ZenFavicons()
+    favicons.start()
+    clipboard = ClipboardHistory()
+    try:
+        while not stop.is_set():
+            try:
+                deck = next((d for d in manager.enumerate() if d.key_layout() == (3, 5)), None)
+                if deck is not None:
+                    run(deck, stop, model, activity, favicons, clipboard)
+            except TransportError as exc:
+                print(f"Deck connection lost: {exc}", flush=True)
+            stop.wait(2)
+    finally:
+        clipboard.close()
+        favicons.close()
+
+
+if __name__ == "__main__":
+    main()
