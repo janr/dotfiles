@@ -16,7 +16,18 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 
 ## Local artwork
 
-Built-in icons work out of the box. To use your own art, put transparent PNGs in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`): `photo-camera.png`, `terminals.png`, `microphone.png`, `list.png`, `move-right.png`, and `pi.png`. Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart the service after changing the files. These personal images are not distributed in dotfiles.
+Built-in icons work out of the box. To reproduce the custom layout, copy your existing overrides to the other machine, or get the artwork from the sources below under their applicable terms. Save the transparent PNGs under these names in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`).
+
+| Key | Override filename | Artwork source |
+| --- | --- | --- |
+| Screenshot | `photo-camera.png` | [Flaticon camera, #685655](https://www.flaticon.com/icon/685655) |
+| Terminal | `terminals.png` | [Flaticon terminal, #6996035](https://www.flaticon.com/icon/6996035) |
+| Hold Talk | `microphone.png` | [Flaticon microphone, #464195](https://www.flaticon.com/icon/464195) |
+| Clipboard | `list.png` | [Flaticon checklist, #839860](https://www.flaticon.com/icon/839860) |
+| Hold Move | `move-right.png` | [Flaticon move, #10515829](https://www.flaticon.com/icon/10515829) |
+| Pi workspace | `pi.png` | [Pi press kit](https://pi.dev/press-kit); export the SVG to a transparent PNG cropped to the drawing |
+
+Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart with `~/.local/bin/hypr-streamdeck-start` after changing the files. Third-party images are not distributed in dotfiles.
 
 ## Optional Zen favicons
 
