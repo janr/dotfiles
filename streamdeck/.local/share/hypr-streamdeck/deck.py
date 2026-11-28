@@ -32,14 +32,16 @@ SCREENSHOT = str(HOME / ".local/bin/scrt")
 WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
 TERMINAL_KEY, SCREENSHOT_KEY, TALK_KEY, NEXT_MONITOR_KEY, CLIPBOARD_KEY, MOVE_KEY = 3, 8, 4, 9, 13, 14
 GRAPHITE, SILVER = "#131519", "#d4d7de"
+ACTION_INK = "#9da5b2"
 SLOT_STYLE = {
     # (active, occupied): (background, foreground, edge glow)
     (False, False): ("#090a0c", "#545963", None),
     (False, True): (GRAPHITE, SILVER, None),
-    (True, False): ("#0e1116", "#8d9cb0", "#445c79"),
-    (True, True): ("#151d27", "#e2ebf7", "#688db5"),
+    (True, False): ("#0e1116", "#8d9cb0", "#0d286f"),
+    (True, True): ("#151d27", "#e2ebf7", "#0c30b7"),
 }
-NUMBER_FONT = Path("/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf")
+NUMBER_FONT = Path(__file__).with_name("assets") / "VictorMono-Medium.ttf"
+INTER_FONT = Path("/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf")
 FALLBACK_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 PULSE_FRAMES = 10
 
@@ -162,7 +164,7 @@ def native_key(deck, image):
 
 @lru_cache(maxsize=8)
 def number_font(size):
-    for path in (NUMBER_FONT, FALLBACK_FONT):
+    for path in (NUMBER_FONT, INTER_FONT, FALLBACK_FONT):
         try:
             return ImageFont.truetype(str(path), size)
         except OSError:
@@ -210,7 +212,7 @@ def active_edge_mask():
     # edge, which leaves a diagonal crease in each corner.
     fade = [max(0, 1 - min(i, 71 - i) / 16) ** 2 for i in range(72)]
     mask.putdata([
-        round(50 * (1 - (1 - horizontal) * (1 - vertical)))
+        round(100 * (1 - (1 - horizontal) * (1 - vertical)))
         for vertical in fade for horizontal in fade
     ])
     return mask
@@ -272,7 +274,7 @@ def action_mask(symbol):
     return None
 
 
-def make_icon(deck, symbol, ink=SILVER, background=GRAPHITE):
+def make_icon(deck, symbol, ink=ACTION_INK, background=GRAPHITE):
     image = Image.new("RGB", (72, 72), background)
     draw = ImageDraw.Draw(image)
     mask = action_mask(symbol) if symbol in ACTION_ASSETS else None
@@ -328,7 +330,7 @@ def run(deck, stop, model, activity, favicons, clipboard):
 
         deck.set_key_image(TERMINAL_KEY, make_icon(deck, "terminal"))
         deck.set_key_image(SCREENSHOT_KEY, make_icon(deck, "camera"))
-        deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=SILVER if clipboard.available else "#545963"))
+        deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else "#545963"))
         move_images = {False: make_icon(deck, "move"),
                        True: make_icon(deck, "move", background="#35465a")}
         deck.set_key_image(MOVE_KEY, move_images[False])
