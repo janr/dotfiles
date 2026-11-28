@@ -8,7 +8,7 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 7   8   9   CLIPBOARD   HOLD MOVE
 ```
 
-- **Workspace grid:** Shows centered app badges or dim Victor Mono Medium numerals for empty workspaces. The active workspace gets a deep-blue glow that fades inward. With multiple displays, the grid follows Hyprland's focused monitor and uses the existing workspace helper. With one display, the monitor key cycles banks that still have windows; tap a grid key to jump to the displayed workspace. It dims when neither action is available.
+- **Workspace grid:** Shows centered app badges or dim Victor Mono Medium numerals on pure black. The active workspace gets a deep-blue glow that fades inward. With multiple displays, the grid follows Hyprland's focused monitor and uses the existing workspace helper. With one display, the monitor key cycles banks that still have windows; tap a grid key to jump to the displayed workspace. It dims when neither action is available.
 - **Hold Move:** Hold the bottom-right key, then tap a workspace to move the active window to the exact workspace shown.
 - **Hold Talk:** In Kitty, hold to record, then release to transcribe offline with CPU `base.en` and paste wherever you started. Plain shells are paste-only; if the same foreground Pi process is still confirmed, it also presses Enter. This replaces the clipboard. Recording cancels at five minutes or on disconnect. A red background pulses while recording and yellow while transcribing. If focus changes, the transcript goes only to the clipboard.
 - **Clipboard:** Search recent copies and put one back on the clipboard. The controller keeps up to 100 entries in a private runtime cache, generally cleared on logout. It skips entries marked sensitive if the clipboard tools expose that mark. Unmarked contents may be stored.
@@ -16,7 +16,7 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 
 ## Local artwork
 
-Built-in icons work out of the box. To use your own art, put transparent PNGs in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`): `photo-camera.png`, `terminals.png`, `microphone.png`, `list.png`, `move-right.png`, and `pi.png`. The action icons are tinted a muted slate gray; the Pi logo keeps its original colors. Restart the service after changing the files. These personal images are not distributed in dotfiles.
+Built-in icons work out of the box. To use your own art, put transparent PNGs in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`): `photo-camera.png`, `terminals.png`, `microphone.png`, `list.png`, `move-right.png`, and `pi.png`. Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart the service after changing the files. These personal images are not distributed in dotfiles.
 
 ## Optional Zen favicons
 

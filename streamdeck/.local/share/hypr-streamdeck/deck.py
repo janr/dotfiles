@@ -31,14 +31,15 @@ WORKSPACES = str(HOME / ".config/hypr/scripts/awesome-workspaces")
 SCREENSHOT = str(HOME / ".local/bin/scrt")
 WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
 TERMINAL_KEY, SCREENSHOT_KEY, TALK_KEY, NEXT_MONITOR_KEY, CLIPBOARD_KEY, MOVE_KEY = 3, 8, 4, 9, 13, 14
-GRAPHITE, SILVER = "#131519", "#d4d7de"
+KEY_BACKGROUND, SILVER = "#000000", "#d4d7de"
 ACTION_INK = "#9da5b2"
+DISABLED_INK = "#494e57"
 SLOT_STYLE = {
     # (active, occupied): (background, foreground, edge glow)
-    (False, False): ("#090a0c", "#545963", None),
-    (False, True): (GRAPHITE, SILVER, None),
-    (True, False): ("#0e1116", "#8d9cb0", "#0d286f"),
-    (True, True): ("#151d27", "#e2ebf7", "#0c30b7"),
+    (False, False): (KEY_BACKGROUND, "#545963", None),
+    (False, True): (KEY_BACKGROUND, SILVER, None),
+    (True, False): (KEY_BACKGROUND, "#8d9cb0", "#0d286f"),
+    (True, True): (KEY_BACKGROUND, "#e2ebf7", "#0c30b7"),
 }
 NUMBER_FONT = Path(__file__).with_name("assets") / "VictorMono-Medium.ttf"
 INTER_FONT = Path("/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf")
@@ -274,7 +275,7 @@ def action_mask(symbol):
     return None
 
 
-def make_icon(deck, symbol, ink=ACTION_INK, background=GRAPHITE):
+def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND):
     image = Image.new("RGB", (72, 72), background)
     draw = ImageDraw.Draw(image)
     mask = action_mask(symbol) if symbol in ACTION_ASSETS else None
@@ -330,13 +331,13 @@ def run(deck, stop, model, activity, favicons, clipboard):
 
         deck.set_key_image(TERMINAL_KEY, make_icon(deck, "terminal"))
         deck.set_key_image(SCREENSHOT_KEY, make_icon(deck, "camera"))
-        deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else "#545963"))
+        deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else DISABLED_INK))
         move_images = {False: make_icon(deck, "move"),
                        True: make_icon(deck, "move", background="#35465a")}
         deck.set_key_image(MOVE_KEY, move_images[False])
         move_held = False
         navigation = BankNavigation()
-        monitor_images = {"disabled": make_icon(deck, "monitor", ink="#545963"),
+        monitor_images = {"disabled": make_icon(deck, "monitor", ink=DISABLED_INK),
                           "monitor": make_icon(deck, "monitor")}
         @lru_cache(maxsize=8)
         def bank_image(bank):
@@ -345,7 +346,7 @@ def run(deck, stop, model, activity, favicons, clipboard):
             "idle": make_icon(deck, "mic"),
             "recording": tuple(make_icon(deck, "mic", background=color) for color in REC_PULSE),
             "transcribing": tuple(make_icon(deck, "mic", background=color) for color in TRANSCRIBE_PULSE),
-            "unavailable": make_icon(deck, "mic", ink="#545963"),
+            "unavailable": make_icon(deck, "mic", ink=DISABLED_INK),
         }
 
         def on_key(_deck, key, down):
