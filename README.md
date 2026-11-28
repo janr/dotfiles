@@ -225,7 +225,11 @@ make install-streamdeck
 The install creates a private Python environment under `~/.local/state`,
 gets the local Whisper `base.en` model, and Stows the controller, user service,
 and Pi extension. After installation, the Hyprland autostart hook starts the
-service on login. Use one controller per Deck. If the device is not picked up,
+service on login. `make restow` refreshes the installed Stream Deck links and
+restarts the controller if it is running. It does not install the package on
+other machines, reinstall dependencies, or download artwork.
+
+Use one controller per Deck. If the device is not picked up,
 check `lsusb` and the active user's USB device ACL; the installer does not
 change device permissions or run the controller as root.
 

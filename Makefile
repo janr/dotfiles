@@ -23,7 +23,7 @@ STREAMDECK_SRC := streamdeck/.local/share/hypr-streamdeck
 STREAMDECK_VENV := $(TARGET)/.local/state/hypr-streamdeck/venv
 STREAMDECK_PYTHON ?= python3
 
-.PHONY: install-streamdeck remove-streamdeck
+.PHONY: install-streamdeck remove-streamdeck setup-streamdeck-zen setup-streamdeck-chrome
 install-streamdeck:
 	$(STREAMDECK_PYTHON) -m venv "$(STREAMDECK_VENV)"
 	"$(STREAMDECK_VENV)/bin/python" -m pip install -r "$(STREAMDECK_SRC)/requirements.txt"
@@ -36,6 +36,16 @@ remove-streamdeck:
 	-$(SYSTEMCTL_USER) stop hypr-streamdeck.service
 	$(STOW) -D --no-folding -t "$(TARGET)" streamdeck
 	$(SYSTEMCTL_USER) daemon-reload
+
+setup-streamdeck-zen: ADDON_HELP = In Zen, open about:debugging#/runtime/this-firefox and use Load Temporary Add-on to select the manifest above.
+setup-streamdeck-chrome: ADDON_HELP = In Chrome, open chrome://extensions, enable Developer mode, and use Load unpacked to select the folder containing the manifest above.
+setup-streamdeck-zen setup-streamdeck-chrome:
+	@test -x "$(STREAMDECK_VENV)/bin/python" && test -x "$(TARGET)/.local/bin/hypr-streamdeck-start" || { \
+		printf '%s\n' 'Run make install-streamdeck first.' >&2; exit 1; \
+	}
+	@"$(STREAMDECK_VENV)/bin/python" "$(STREAMDECK_SRC)/setup-zen-favicons.py" $(patsubst setup-streamdeck-%,%,$@)
+	@"$(TARGET)/.local/bin/hypr-streamdeck-start"
+	@printf '%s\n' '$(ADDON_HELP)'
 
 .DEFAULT_GOAL := install
 
@@ -125,5 +135,12 @@ remove-remarkable:
 	rm -rf "$(TARGET)/.local/share/remarkable-push"
 
 restow:
-	$(STOW) -R -t $(TARGET) $(PACKAGES)
-	$(if $(filter cachyos,$(OS_ID)),$(SYSTEMCTL_USER) daemon-reload)
+	@set -e; \
+	if [ "$(SYSTEMD_USER_DIR)/hypr-streamdeck.service" -ef "streamdeck/.config/systemd/user/hypr-streamdeck.service" ]; then \
+		$(STOW) -R --no-folding -t "$(TARGET)" $(PACKAGES) streamdeck; \
+		$(SYSTEMCTL_USER) daemon-reload; \
+		$(SYSTEMCTL_USER) try-restart hypr-streamdeck.service; \
+	else \
+		$(STOW) -R -t "$(TARGET)" $(PACKAGES); \
+		$(if $(filter cachyos,$(OS_ID)),$(SYSTEMCTL_USER) daemon-reload,:); \
+	fi

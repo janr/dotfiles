@@ -3,7 +3,9 @@
 from collections import Counter
 from pathlib import Path
 
-PRIORITY = {"kitty": 1, "zen": 2, "slack": 3, "pi": 4}
+PRIORITY = {app: rank for rank, app in enumerate(
+    ("kitty", "chrome", "zen", "obsidian", "vscode", "sublime-text", "sublime-merge", "slack", "pi"), 1
+)}
 APP_CLASSES = {
     "kitty": "kitty",
     "zen": "zen",
@@ -11,6 +13,18 @@ APP_CLASSES = {
     "app.zen_browser.zen": "zen",
     "slack": "slack",
     "com.slack.slack": "slack",
+    "obsidian": "obsidian",
+    "md.obsidian.obsidian": "obsidian",
+    "code": "vscode",
+    "code-oss": "vscode",
+    "visual-studio-code": "vscode",
+    "com.visualstudio.code": "vscode",
+    "sublime_merge": "sublime-merge",
+    "sublime-merge": "sublime-merge",
+    "sublime_text": "sublime-text",
+    "sublime-text": "sublime-text",
+    "google-chrome": "chrome",
+    "com.google.chrome": "chrome",
 }
 
 

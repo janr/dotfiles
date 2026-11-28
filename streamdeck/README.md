@@ -16,6 +16,12 @@ See the main [installation guide](../README.md#stream-deck-optional). This is an
 
 ## Local artwork
 
+Obsidian, VS Code, Sublime Merge, Sublime Text, and Chrome use their installed
+full-color desktop PNGs. Override them with `obsidian.png`, `vscode.png`,
+`sublime-merge.png`, `sublime-text.png`, or `chrome.png` in
+`~/.config/hypr-streamdeck/assets/`. If no PNG is found, the key shows its
+workspace number.
+
 The package includes the artwork below. To override an icon on one machine, save a transparent PNG with the same filename in `~/.config/hypr-streamdeck/assets/` (or under `$XDG_CONFIG_HOME`).
 
 | Key | Override filename | Artwork source |
@@ -29,14 +35,31 @@ The package includes the artwork below. To override an icon on one machine, save
 
 Action keys use pure black and muted slate-gray icons, with a darker tint when unavailable. Status colors still appear as needed, and the Pi logo keeps its original colors. Restart with `~/.local/bin/hypr-streamdeck-start` after changing the files.
 
-## Optional Zen favicons
+## Optional browser tab favicons
+
+### Chrome
+
+With the Stream Deck package installed, run `make setup-streamdeck-chrome`
+from the dotfiles checkout in a Hyprland terminal. In Chrome 120 or newer, open
+`chrome://extensions`, enable **Developer mode**, and use **Load unpacked** to
+select the folder containing the printed manifest
+(`~/.config/hypr-streamdeck/chrome-addon/` by default). Chrome keeps the
+unpacked add-on loaded across restarts.
+
+The add-on sends active tab titles and icon images from Chrome's local favicon
+cache to the authenticated controller on this machine. It excludes incognito
+windows. A workspace falls back to the Chrome icon when no tab can be matched.
+
+### Zen
+
+With the Stream Deck package installed, run this from the dotfiles checkout
+in a Hyprland terminal to prepare the add-on and restart the controller:
 
 ```sh
-python3 ~/.local/share/hypr-streamdeck/setup-zen-favicons.py
-~/.local/bin/hypr-streamdeck-start
+make setup-streamdeck-zen
 ```
 
-In Zen, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the manifest path printed by the setup script. The add-on is temporary and needs reloading after browser restart. Its folder must remain in Downloads for Flatpak Zen to read it. The generated token and add-on copy are per-machine; don't sync them. It sends active normal-window tab titles and favicon references to authenticated loopback; the Deck reads Zen's favicon cache locally and falls back to the Zen logo when uncertain.
+In Zen, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and select the manifest path printed by the setup script. The add-on is temporary and needs reloading after browser restart. The default location is `~/.config/hypr-streamdeck/zen-addon/` (under `$XDG_CONFIG_HOME` if set). For Flatpak Zen, set `STREAMDECK_ZEN_ADDON_DIR` when running Make to an accessible directory, such as `$HOME/.var/app/app.zen_browser.zen/config/streamdeck-zen-addon`. The generated token and add-on copy are per-machine; don't sync them. It sends active normal-window tab titles and favicon references to authenticated loopback; the Deck reads Zen's favicon cache locally and falls back to the Zen logo when uncertain.
 
 If migrating from the standalone trial on this laptop, stop its transient
 `hypr-streamdeck` service first. If the Pi extension symlink already points

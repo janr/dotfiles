@@ -23,7 +23,7 @@ from dictation import Dictation, load_model, notify
 from hypr_api import uses_lua
 from pi_activity import PiActivity
 from workspace_apps import workspace_badges
-from zen_favicons import ZenFavicons, render_icon
+from zen_favicons import BrowserFavicons, render_icon
 
 HOME = Path.home()
 ASSETS = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "hypr-streamdeck/assets"
@@ -128,8 +128,7 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
                     pass
             statuses = activity.states(clients, badges, active,
                                        acknowledge_workspace == active, focused_address)
-        icons = (favicons.match(clients, {ws for ws, app in badges.items() if app == "zen"})
-                 if favicons is not None else {})
+        icons = favicons.match(clients, badges) if favicons is not None else {}
         return {slot: (offset + slot == active, offset + slot in occupied,
                        badges.get(offset + slot), statuses.get(offset + slot), icons.get(offset + slot))
                 for slot in WORKSPACE_KEYS.values()}
@@ -225,6 +224,38 @@ def active_edge_mask():
     return mask
 
 
+DESKTOP_ICONS = {
+    "obsidian": ("obsidian", "md.obsidian.Obsidian"),
+    "vscode": ("visual-studio-code", "vscode", "code", "com.visualstudio.code", "code-oss"),
+    "sublime-merge": ("sublime-merge",),
+    "sublime-text": ("sublime-text",),
+    "chrome": ("google-chrome", "com.google.Chrome"),
+}
+
+
+@lru_cache(maxsize=len(DESKTOP_ICONS))
+def desktop_icon(app):
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share")
+    data_dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots = (data_home, *(Path(root) for root in data_dirs if root),
+             data_home / "flatpak/exports/share", Path("/var/lib/flatpak/exports/share"))
+    paths = [asset_path(f"{app}.png")]
+    for root in roots:
+        for name in DESKTOP_ICONS[app]:
+            paths.extend(root / f"icons/hicolor/{size}x{size}/apps/{name}.png"
+                         for size in (128, 256, 512, 64, 48, 96, 32))
+            paths.append(root / f"pixmaps/{name}.png")
+    for path in paths:
+        try:
+            with Image.open(path) as source:
+                icon = source.convert("RGBA")
+            icon.thumbnail((36, 36), Image.Resampling.LANCZOS)
+            return icon
+        except OSError:
+            continue
+    return None
+
+
 def make_workspace(deck, slot, active, occupied, badge, status, favicon, phase):
     color, ink, edge = SLOT_STYLE[active, occupied]
     if badge == "pi" and status == "working":
@@ -237,6 +268,12 @@ def make_workspace(deck, slot, active, occupied, badge, status, favicon, phase):
     draw = ImageDraw.Draw(image)
     if badge is None:
         centered_text(draw, str(slot), 36, 36, 37, ink)
+    elif badge in DESKTOP_ICONS:
+        icon = (render_icon(*favicon) if favicon else None) or desktop_icon(badge)
+        if icon is None:
+            centered_text(draw, str(slot), 36, 36, 37, ink)
+        else:
+            image.paste(icon, ((72 - icon.width) // 2, (72 - icon.height) // 2), icon)
     elif badge == "kitty":
         draw.line([(20, 27), (30, 35), (20, 43)], fill=ink, width=3)
         draw.line((34, 43, 51, 43), fill=ink, width=3)
@@ -253,13 +290,15 @@ def make_workspace(deck, slot, active, occupied, badge, status, favicon, phase):
                     draw.ellipse((36 - radius, 36 - radius, 36 + radius, 36 + radius),
                                  outline=ink, width=stroke)
         elif badge == "slack":
-            # The four capsule-and-dot pairs of the Slack mark, in monochrome.
-            for shape in ((18, 29, 33, 34), (28, 19, 33, 24)):
-                box = shape
-                for _ in range(4):
-                    draw.rounded_rectangle(box, radius=3, fill=ink)
-                    left, top, right, bottom = box
-                    box = (72 - bottom, left, 72 - top, right)
+            # Rotate the capsule-and-dot pair clockwise through Slack's colors.
+            capsule, dot = (18, 29, 33, 34), (28, 19, 33, 24)
+            for fill in ("#36C5F0", "#2EB67D", "#ECB22E", "#E01E5A"):
+                draw.rounded_rectangle(capsule, radius=3, fill=fill)
+                draw.rounded_rectangle(dot, radius=3, fill=fill)
+                capsule, dot = (
+                    (72 - bottom, left, 72 - top, right)
+                    for left, top, right, bottom in (capsule, dot)
+                )
     return native_key(deck, image)
 
 
@@ -463,7 +502,7 @@ def main():
         print(f"Local dictation unavailable: {exc}", flush=True)
         model = None
     activity = PiActivity()
-    favicons = ZenFavicons()
+    favicons = BrowserFavicons()
     favicons.start()
     clipboard = ClipboardHistory()
     try:

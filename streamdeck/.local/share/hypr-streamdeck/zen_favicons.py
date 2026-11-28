@@ -1,4 +1,4 @@
-"""Local Zen favicon bridge. No browsing data is written or sent off-host."""
+"""Local browser favicon bridge. No browsing data is written or sent off-host."""
 
 import base64
 import hmac
@@ -18,10 +18,15 @@ from urllib.parse import unquote_to_bytes, urlsplit
 
 from PIL import Image
 
+from workspace_apps import APP_CLASSES
+
 PORT = 48173
 LIMIT = 560_000
 MAX_IMAGE = 200_000
-ZEN_SUFFIX = re.compile(r"\s+[—–-]\s+Zen(?: Browser)?$", re.I)
+BROWSERS = {
+    "zen": (re.compile(r"\s+[—–-]\s+Zen(?: Browser)?$", re.I), 15),
+    "chrome": (re.compile(r"\s+[—–-]\s+Google Chrome$", re.I), 75),
+}
 
 
 def cache_path():
@@ -98,35 +103,41 @@ def render_icon(url, retry_generation, page=""):
         return None
 
 
-def match_windows(clients, tabs, zen_ids):
-    zen = [w for w in clients if w.get("mapped", True) and
-           str(w.get("class", "")).casefold() in ("zen", "zen-browser", "app.zen_browser.zen")]
-    titles = [ZEN_SUFFIX.sub("", w.get("title", "")).strip() for w in zen]
+def match_windows(clients, tabs, workspace_ids, browser="zen"):
+    windows = [w for w in clients if w.get("mapped", True) and
+               APP_CLASSES.get(w.get("class", "").casefold(),
+                               APP_CLASSES.get(w.get("initialClass", "").casefold())) == browser]
+    suffix, _ = BROWSERS[browser]
+    titles = [suffix.sub("", w.get("title", "")).strip() for w in windows]
     client_counts = Counter(titles)
     tab_counts = Counter(title for title, _ in tabs)
     icons = {title: icon for title, icon in tabs if tab_counts[title] == 1 and icon}
-    # Multiple Zen windows on the same workspace stay generic rather than guessing.
-    workspaces = Counter(w.get("workspace", {}).get("id") for w in zen)
+    # Multiple windows of this browser on one workspace stay generic.
+    workspaces = Counter(w.get("workspace", {}).get("id") for w in windows)
     result = {}
-    for window, title in zip(zen, titles):
+    for window, title in zip(windows, titles):
         workspace = window.get("workspace", {}).get("id")
-        if workspace in zen_ids and workspaces[workspace] == 1 and client_counts[title] == 1 and title in icons:
+        if workspace in workspace_ids and workspaces[workspace] == 1 and client_counts[title] == 1 and title in icons:
             result[workspace] = icons[title]
     return result
 
 
-class ZenFavicons:
+class BrowserFavicons:
     def __init__(self):
-        self.snapshot = (0, ())
+        self.snapshots = {}
         self.server = None
 
     def start(self):
         config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "hypr-streamdeck"
-        try:
-            token = (config / "zen-token").read_text().strip()
-        except OSError:
-            return
-        if not re.fullmatch(r"[0-9a-f]{64}", token):
+        tokens = {}
+        for browser in BROWSERS:
+            try:
+                token = (config / f"{browser}-token").read_text().strip()
+            except OSError:
+                continue
+            if re.fullmatch(r"[0-9a-f]{64}", token):
+                tokens[f"/{browser}-favicons"] = (browser, f"Bearer {token}".encode())
+        if not tokens:
             return
         bridge = self
 
@@ -139,11 +150,13 @@ class ZenFavicons:
                 pass
 
             def do_POST(self):
-                if self.path != "/zen-favicons" or self.headers.get("Host") != f"127.0.0.1:{PORT}":
+                endpoint = tokens.get(self.path)
+                if endpoint is None or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
                     self.send_error(404)
                     return
+                browser, expected_auth = endpoint
                 auth = self.headers.get("Authorization", "").encode("latin-1")
-                if not hmac.compare_digest(auth, f"Bearer {token}".encode()):
+                if not hmac.compare_digest(auth, expected_auth):
                     self.send_error(403)
                     return
                 try:
@@ -159,6 +172,8 @@ class ZenFavicons:
                         if not isinstance(title, str) or not isinstance(icon, str) or len(title) > 1024 or len(icon) > 16000:
                             raise ValueError
                         page = item.get("page", "")
+                        if browser == "chrome" and (page or (icon and not icon.startswith("data:image/png;base64,"))):
+                            raise ValueError
                         if not isinstance(page, str) or len(page) > 512:
                             raise ValueError
                         if page:
@@ -167,9 +182,11 @@ class ZenFavicons:
                                 raise ValueError
                         tabs.append((title.strip(), (icon, page) if page else icon))
                     now = time.monotonic()
-                    if now - bridge.snapshot[0] > 15:
-                        print("Zen favicon add-on connected", flush=True)
-                    bridge.snapshot = (now, tuple(tabs))
+                    _, max_age = BROWSERS[browser]
+                    previous = bridge.snapshots.get(browser)
+                    if previous is None or now - previous[0] > max_age:
+                        print(f"{browser.title()} favicon add-on connected", flush=True)
+                    bridge.snapshots[browser] = (now, tuple(tabs))
                 except (OSError, ValueError, TypeError, KeyError):
                     self.send_error(400)
                     return
@@ -179,19 +196,23 @@ class ZenFavicons:
         try:
             self.server = HTTPServer(("127.0.0.1", PORT), Handler)
         except OSError as exc:
-            print(f"Zen favicon bridge unavailable: {exc}", flush=True)
+            print(f"Browser favicon bridge unavailable: {exc}", flush=True)
             return
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        print("Zen favicon bridge ready", flush=True)
+        print("Browser favicon bridge ready", flush=True)
 
-    def match(self, clients, zen_ids):
-        updated, tabs = self.snapshot
+    def match(self, clients, badges):
         now = time.monotonic()
-        if now - updated > 15:
-            return {}
         generation = int(now // 15)
-        return {workspace: (ref[0], generation, ref[1]) if isinstance(ref, tuple) else (ref, generation)
-                for workspace, ref in match_windows(clients, tabs, zen_ids).items()}
+        icons = {}
+        for browser, (_, max_age) in BROWSERS.items():
+            updated, tabs = self.snapshots.get(browser, (0, ()))
+            if now - updated > max_age or not tabs:
+                continue
+            workspace_ids = {ws for ws, app in badges.items() if app == browser}
+            for workspace, ref in match_windows(clients, tabs, workspace_ids, browser).items():
+                icons[workspace] = (ref[0], generation, ref[1]) if isinstance(ref, tuple) else (ref, generation)
+        return icons
 
     def close(self):
         if self.server:

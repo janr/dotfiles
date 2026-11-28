@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Stream Deck Chrome Favicons",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "description": "Show active-tab favicons on your local Stream Deck.",
+  "permissions": ["tabs", "favicon", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "incognito": "not_allowed",
+  "background": {"service_worker": "background.js"}
+}

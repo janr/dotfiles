@@ -1,3 +1,4 @@
+import http.client
 import json
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ import deck
 import dictation
 from pi_activity import PiActivity
 from workspace_apps import foreground_pi, workspace_badges
-from zen_favicons import match_windows, render_icon
+from zen_favicons import BrowserFavicons, match_windows, render_icon
 
 
 class DeckTests(unittest.TestCase):
@@ -21,6 +22,47 @@ class DeckTests(unittest.TestCase):
         self.assertEqual(states[1], (True, False, None, None, None))
         self.assertEqual(states[2], (False, True, "slack", None, None))
         self.assertEqual(states[3], (False, False, None, None, None))
+
+    def test_desktop_apps_get_workspace_badges(self):
+        classes = ["md.obsidian.Obsidian", "Code", "sublime_merge", "sublime_text", "google-chrome"]
+        clients = [{"workspace": {"id": ws}, "class": "unrecognized", "initialClass": cls}
+                   for ws, cls in enumerate(classes, 1)]
+        self.assertEqual(workspace_badges(clients, set(range(1, 6))),
+                         dict(enumerate(deck.DESKTOP_ICONS, 1)))
+        clients.append({"workspace": {"id": 1}, "class": "kitty", "title": "π - Pi"})
+        self.assertEqual(workspace_badges(clients, {1}), {1: "pi"})
+
+    def test_desktop_icon_uses_full_color_png_and_local_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            installed = root / "icons/hicolor/128x128/apps/sublime-merge.png"
+            installed.parent.mkdir(parents=True)
+            deck.Image.new("RGBA", (80, 40), (11, 123, 234, 255)).save(installed)
+            deck.desktop_icon.cache_clear()
+            try:
+                with patch.dict("os.environ", {"XDG_DATA_HOME": tmp}), \
+                     patch.object(deck, "ASSETS", root / "overrides"), \
+                     patch("deck.native_key", side_effect=lambda _, image: image):
+                    image = deck.make_workspace(None, 1, False, True, "sublime-merge", None, None, 0)
+                    self.assertEqual(image.getpixel((36, 36)), (11, 123, 234))
+                    self.assertEqual(image.getpixel((36, 23)), (0, 0, 0))
+                    deck.ASSETS.mkdir()
+                    deck.Image.new("RGBA", (36, 36), (235, 12, 134, 255)).save(
+                        deck.ASSETS / "sublime-merge.png")
+                    deck.desktop_icon.cache_clear()
+                    self.assertEqual(deck.desktop_icon("sublime-merge").getpixel((18, 18)),
+                                     (235, 12, 134, 255))
+            finally:
+                deck.desktop_icon.cache_clear()
+
+    def test_slack_badge_keeps_brand_colors_on_active_and_inactive_keys(self):
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            for active in (False, True):
+                image = deck.make_workspace(None, 2, active, True, "slack", None, None, 0)
+                self.assertEqual(
+                    [image.getpixel(p) for p in ((25, 31), (41, 25), (47, 41), (31, 47))],
+                    [(54, 197, 240), (46, 182, 125), (236, 178, 46), (224, 30, 90)],
+                )
 
     def test_bank_navigation_only_with_one_monitor_and_surviving_windows(self):
         nav = deck.BankNavigation()
@@ -98,6 +140,42 @@ class DeckTests(unittest.TestCase):
         tabs = [("First", "https://first.test/icon"), ("Second", "https://second.test/icon")]
         self.assertEqual(match_windows(windows, tabs, {1, 2}), {1: tabs[0][1], 2: tabs[1][1]})
         self.assertEqual(match_windows(windows, tabs + [("First", "")], {1, 2}), {2: tabs[1][1]})
+
+    def test_browser_bridge_keeps_chrome_and_zen_updates_separate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"XDG_CONFIG_HOME": tmp}), \
+             patch("zen_favicons.PORT", 0):
+            config = Path(tmp) / "hypr-streamdeck"
+            config.mkdir()
+            tokens = {"chrome": "a" * 64, "zen": "b" * 64}
+            for browser, token in tokens.items():
+                (config / f"{browser}-token").write_text(token)
+            bridge = BrowserFavicons()
+            bridge.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", bridge.server.server_port)
+                def post(browser, token, icon):
+                    conn.request("POST", f"/{browser}-favicons", json.dumps([{"title": "Same tab", "icon": icon}]),
+                                 {"Authorization": f"Bearer {token}"})
+                    response = conn.getresponse()
+                    response.read()
+                    return response.status
+
+                chrome_icon = "data:image/png;base64,Y2hyb21l"
+                zen_icon = "https://example.test/zen.png"
+                self.assertEqual(post("chrome", tokens["zen"], chrome_icon), 403)
+                self.assertEqual(post("chrome", tokens["chrome"], zen_icon), 400)
+                self.assertEqual(post("chrome", tokens["chrome"], chrome_icon), 204)
+                self.assertEqual(post("zen", tokens["zen"], zen_icon), 204)
+                windows = [
+                    {"class": "google-chrome", "title": "Same tab - Google Chrome", "workspace": {"id": 1}},
+                    {"class": "zen", "title": "Same tab — Zen Browser", "workspace": {"id": 2}},
+                ]
+                badges = {1: "chrome", 2: "zen"}
+                self.assertEqual({ws: ref[0] for ws, ref in bridge.match(windows, badges).items()},
+                                 {1: chrome_icon, 2: zen_icon})
+                self.assertEqual(set(bridge.match(windows + [windows[0]], badges)), {2})
+            finally:
+                bridge.close()
 
     def test_zen_renders_inline_svg_and_ignores_non_image_urls(self):
         icon = render_icon('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" '
