@@ -118,6 +118,50 @@ class DeckTests(unittest.TestCase):
             text=True, timeout=2,
         )
 
+    @patch("deck.focused_pi_target")
+    def test_pi_controls_toggle_only_on_active_workspace_and_reset_on_focus_change(self, focus):
+        target = (("0xabc", 123), 456)
+        focus.return_value = target
+        controls = deck.PiControls()
+        controls.update(target)
+        self.assertTrue(controls.enabled)
+        self.assertFalse(controls.toggle(3, 12))  # Same slot in a previewed bank.
+        self.assertTrue(controls.toggle(12, 12))
+        controls.update(target)
+        self.assertFalse(controls.enabled)
+        self.assertTrue(controls.toggle(12, 12))
+        self.assertTrue(controls.enabled)
+        self.assertTrue(controls.toggle(12, 12))
+        controls.update(None)
+        self.assertFalse(controls.enabled)
+        self.assertFalse(controls.toggle(12, 12))
+        controls.update(target)
+        self.assertTrue(controls.enabled)
+
+    @patch("deck.shortcut")
+    @patch("deck.focused_kitty")
+    @patch("deck.focused_pi_target")
+    def test_pi_buttons_only_dispatch_to_the_same_focused_pi(self, focus, kitty, shortcut):
+        terminal = ("0xabc", 123)
+        target = (terminal, 456)
+        focus.return_value = target
+        kitty.return_value = terminal
+        controls = deck.PiControls()
+        self.assertFalse(controls.press(deck.TERMINAL_KEY))
+        controls.update(target)
+        for key, mods, keysym in ((deck.TERMINAL_KEY, "CTRL", "p"),
+                                  (deck.SCREENSHOT_KEY, "SHIFT", "Tab")):
+            self.assertTrue(controls.press(key))
+            shortcut.assert_called_once_with(terminal, mods, keysym)
+            shortcut.reset_mock()
+        self.assertFalse(controls.press(deck.CLIPBOARD_KEY))
+        kitty.return_value = ("0xdef", 234)
+        self.assertTrue(controls.press(deck.TERMINAL_KEY))
+        focus.return_value = (terminal, 789)
+        kitty.return_value = terminal
+        self.assertTrue(controls.press(deck.SCREENSHOT_KEY))
+        shortcut.assert_not_called()
+
     def test_builtin_action_icons_work_without_downloads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deck, "ASSETS", Path(tmp)), \
              patch.object(deck, "BUNDLED_ASSETS", Path(tmp)), \
@@ -125,7 +169,7 @@ class DeckTests(unittest.TestCase):
             deck.action_mask.cache_clear()
             deck.pi_logo.cache_clear()
             try:
-                for symbol in deck.ACTION_ASSETS:
+                for symbol in (*deck.ACTION_ASSETS, "pi-MODEL", "pi-THINK"):
                     image = deck.make_icon(None, symbol)
                     self.assertGreater(len(image.getcolors()), 1)
                 self.assertIsNotNone(deck.pi_logo().getbbox())
@@ -299,7 +343,8 @@ class DeckTests(unittest.TestCase):
     @patch("dictation.focused_kitty", return_value=("0xabc", 123))
     def test_paste_only_to_original_terminal(self, focus, copy, dispatch):
         text = "Some test words."
-        dictation.paste_or_copy(text, ("0xabc", 123))
+        with patch.dict("os.environ", {"HYPR_WORKSPACE_API": "legacy"}):
+            dictation.paste_or_copy(text, ("0xabc", 123))
         self.assertEqual(copy.call_args.kwargs["input"], text)
         self.assertEqual(dispatch.call_args.args[0][-1], "CTRL SHIFT,V,address:0xabc")
         dispatch.reset_mock()

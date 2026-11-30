@@ -19,7 +19,7 @@ from StreamDeck.ImageHelpers import PILHelper
 from StreamDeck.Transport.Transport import TransportError
 
 from clipboard_history import ClipboardHistory
-from dictation import Dictation, load_model, notify
+from dictation import Dictation, focused_kitty, load_model, notify, pi_in_terminal, shortcut
 from hypr_api import uses_lua
 from pi_activity import PiActivity
 from workspace_apps import workspace_badges
@@ -37,6 +37,10 @@ WORKSPACES = str(HOME / ".config/hypr/scripts/awesome-workspaces")
 SCREENSHOT = str(HOME / ".local/bin/scrt")
 WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
 TERMINAL_KEY, SCREENSHOT_KEY, TALK_KEY, NEXT_MONITOR_KEY, CLIPBOARD_KEY, MOVE_KEY = 3, 8, 4, 9, 13, 14
+PI_ACTIONS = {
+    TERMINAL_KEY: ("MODEL", "CTRL", "p"),
+    SCREENSHOT_KEY: ("THINK", "SHIFT", "Tab"),
+}
 KEY_BACKGROUND, SILVER = "#000000", "#d4d7de"
 ACTION_INK = "#9da5b2"
 DISABLED_INK = "#494e57"
@@ -99,6 +103,38 @@ class BankNavigation:
     def cycle(self):
         if self.mode == "bank":
             self.preview = self.banks[(self.banks.index(self.offset) + 1) % len(self.banks)]
+
+
+def focused_pi_target():
+    terminal = focused_kitty()
+    pid = pi_in_terminal(terminal) if terminal is not None else None
+    return (terminal, pid) if pid is not None else None
+
+
+class PiControls:
+    target = None
+    enabled = False
+
+    def update(self, target):
+        if target != self.target:
+            self.target = target
+            self.enabled = target is not None
+
+    def toggle(self, workspace, active):
+        if workspace == active and self.target is not None and focused_pi_target() == self.target:
+            self.enabled = not self.enabled
+            return True
+        return False
+
+    def press(self, key):
+        # Consume stale Pi button presses rather than running the normal action.
+        if not self.enabled or key not in PI_ACTIONS:
+            return False
+        terminal, _ = self.target
+        if focused_pi_target() == self.target and focused_kitty() == terminal:
+            _, mods, keysym = PI_ACTIONS[key]
+            shortcut(terminal, mods, keysym)
+        return True
 
 
 def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, navigation=None):
@@ -364,6 +400,9 @@ def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow
         draw.rectangle((15, 22, 43, 50), outline=ink, width=3)
         draw.line((30, 36, 58, 36), fill=ink, width=3)
         draw.line([(49, 27), (58, 36), (49, 45)], fill=ink, width=3)
+    elif symbol.startswith("pi-"):
+        centered_text(draw, symbol[3:], 36, 29, 17, ink)
+        centered_text(draw, "NEXT", 36, 47, 12, ink)
     elif symbol.startswith("bank-"):
         draw.rounded_rectangle((15, 22, 49, 49), radius=4, outline=ink, width=2)
         draw.line((53, 28, 53, 50, 49, 54, 22, 54), fill=ink, width=2)
@@ -392,8 +431,12 @@ def run(deck, stop, model, activity, favicons, clipboard):
         def workspace_image(slot, state, phase):
             return make_workspace(deck, slot, *state, phase)
 
-        deck.set_key_image(TERMINAL_KEY, make_icon(deck, "terminal"))
-        deck.set_key_image(SCREENSHOT_KEY, make_icon(deck, "camera"))
+        pi_controls = PiControls()
+        normal_images = {TERMINAL_KEY: make_icon(deck, "terminal"),
+                         SCREENSHOT_KEY: make_icon(deck, "camera")}
+        pi_images = {key: make_icon(deck, f"pi-{label}")
+                     for key, (label, _, _) in PI_ACTIONS.items()}
+        rendered_pi_layer = None
         deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else DISABLED_INK))
         move_images = {False: make_icon(deck, "move"),
                        True: make_icon(deck, "move", background="#35465a")}
@@ -435,7 +478,12 @@ def run(deck, stop, model, activity, favicons, clipboard):
                 if snapshot is not None:
                     states, remote_pi = snapshot
                     acknowledge_workspace = None
+                pi_controls.update(focused_pi_target() if snapshot is not None else None)
                 next_refresh = time.monotonic() + 0.35
+            if pi_controls.enabled != rendered_pi_layer:
+                for key, image in (pi_images if pi_controls.enabled else normal_images).items():
+                    deck.set_key_image(key, image)
+                rendered_pi_layer = pi_controls.enabled
             phase = int(time.monotonic() / PULSE_STEP) % PULSE_FRAMES
             mode = navigation.mode
             bank = navigation.offset // 9 + 1 if mode == "bank" else None
@@ -494,6 +542,8 @@ def run(deck, stop, model, activity, favicons, clipboard):
                     target = navigation.offset + slot
                     if move_held and navigation.monitors:
                         move_window(target)
+                    elif pi_controls.toggle(target, navigation.active):
+                        continue
                     elif navigation.monitors > 1:
                         subprocess.run([WORKSPACES, "switch", str(slot)], check=True, timeout=3)
                         acknowledge_workspace = target
@@ -502,6 +552,8 @@ def run(deck, stop, model, activity, favicons, clipboard):
                     next_refresh = 0
                 elif key == CLIPBOARD_KEY and clipboard.available and (picker is None or picker.poll() is not None):
                     picker = subprocess.Popen([sys.executable, str(Path(__file__).with_name("clipboard_history.py"))])
+                elif pi_controls.press(key):
+                    pass
                 elif key == TERMINAL_KEY:
                     subprocess.Popen([WORKSPACES, "open-terminal-first-empty", "kitty"])
                 elif key == SCREENSHOT_KEY and (screenshot is None or screenshot.poll() is not None):
