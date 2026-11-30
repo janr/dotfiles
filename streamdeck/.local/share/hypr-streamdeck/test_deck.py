@@ -90,6 +90,27 @@ class DeckTests(unittest.TestCase):
         nav.update(3, {3}, 1)
         self.assertEqual((nav.mode, nav.offset), ("disabled", 0))
 
+    def test_move_preview_cycles_monitor_banks_without_changing_active_workspace(self):
+        nav = deck.BankNavigation()
+        nav.update(12, {12}, 3)
+        monitors = [{"activeWorkspace": {"id": ws}} for ws in (23, 12, 4)]
+        nav.update_monitor_banks(monitors)
+        for offset in (18, 0, 9, 18):
+            nav.cycle_move_preview()
+            self.assertEqual((nav.active, nav.offset), (12, offset))
+        nav.update(12, {12}, 2)
+        nav.update_monitor_banks(monitors[1:])
+        self.assertEqual(nav.offset, 9)  # Previewed monitor disconnected.
+        nav.cycle_move_preview()
+        self.assertEqual(nav.offset, 0)
+        nav.move_preview = None  # Release without dropping.
+        self.assertEqual(nav.offset, 9)
+
+    @patch("deck.subprocess.check_output", side_effect=['{"address":"0xabc"}', '{}'])
+    def test_capture_move_window_requires_a_focused_window(self, _invoke):
+        self.assertEqual(deck.capture_move_window(), "0xabc")
+        self.assertIsNone(deck.capture_move_window())
+
     @patch("deck.subprocess.check_output", return_value="ok\n")
     def test_focus_exact_workspace_id(self, invoke):
         for api, args in (("legacy", ["workspace", "12"]),
@@ -103,10 +124,10 @@ class DeckTests(unittest.TestCase):
         nav = deck.BankNavigation()
         nav.update(3, {3, 12}, 1)
         nav.cycle()
-        for api, args in (("legacy", ["movetoworkspace", "12"]),
-                          ("lua", ['hl.dsp.window.move({ workspace = "12" })'])):
+        for api, args in (("legacy", ["movetoworkspace", "12,address:0xabc"]),
+                          ("lua", ['hl.dsp.window.move({ workspace = "12", window = "address:0xabc" })'])):
             with self.subTest(api=api), patch.dict("os.environ", {"HYPR_WORKSPACE_API": api}):
-                self.assertTrue(deck.move_window(nav.offset + 3))
+                self.assertTrue(deck.move_window(nav.offset + 3, "0xabc"))
                 invoke.assert_called_with(["hyprctl", "dispatch", *args], text=True, timeout=1)
 
     @patch("dictation.subprocess.check_output", return_value="ok\n")
@@ -176,13 +197,16 @@ class DeckTests(unittest.TestCase):
                        side_effect=lambda pid, directory, _proc=None: read_process_state(pid, directory, proc)):
                 for level, expected in (("low", "low"), ("high", "high"), ("invalid", None)):
                     status.write_text(json.dumps(dict(value, thinkingLevel=level)))
-                    self.assertEqual(activity.controls(123), ("gpt-6.1-sol", expected))
+                    self.assertEqual(activity.controls(123), ("gpt-6.1-sol", expected, None))
                     self.assertIsNone(read_status(123, root))
+                for percent, expected in ((0, 0), (36, 36), (100, 100), (101, None), (True, None)):
+                    status.write_text(json.dumps(dict(value, contextPercent=percent)))
+                    self.assertEqual(activity.controls(123)[2], expected)
                 status.write_text(json.dumps(dict(value, state="done", thinkingLevel="medium", modelId="gpt-6-luna")))
-                self.assertEqual(activity.controls(123), ("gpt-6-luna", "medium"))
+                self.assertEqual(activity.controls(123), ("gpt-6-luna", "medium", None))
                 self.assertEqual(read_status(123, root), ("done", (123, "42", 7)))
                 status.write_text(json.dumps(dict(value, start="41")))
-                self.assertEqual(activity.controls(123), (None, None))
+                self.assertEqual(activity.controls(123), (None, None, None))
 
     def test_model_caption_uses_last_gpt_segment(self):
         for name in ("sol", "astra", "luna", "terra"):
@@ -195,11 +219,33 @@ class DeckTests(unittest.TestCase):
             for name, shade in (("luna", "minimal"), ("terra", "medium"),
                                 ("sol", "high"), ("astra", "max")):
                 deck.make_model_key(None, f"gpt-6.2-{name}")
-                icon.assert_called_with(None, "brain-ai", caption=name, icon_ink=deck.THINKING_INK[shade])
-            deck.make_model_key(None, "gpt-6.2-other")
-            icon.assert_called_with(None, "brain-ai", caption="other", icon_ink=None)
+                icon.assert_called_with(None, "brain-ai", caption=name, icon_ink=deck.THINKING_INK[shade],
+                                        context_percent=None)
+            deck.make_model_key(None, "gpt-6.2-other", 35)
+            icon.assert_called_with(None, "brain-ai", caption="other", icon_ink=None, context_percent=35)
             deck.make_model_key(None, "luna")
-            icon.assert_called_with(None, "brain-ai", caption="luna", icon_ink=None)
+            icon.assert_called_with(None, "brain-ai", caption="luna", icon_ink=None, context_percent=None)
+
+    def test_model_context_ring_fills_clockwise_and_keeps_caption(self):
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            unknown, empty, quarter, full = [deck.make_model_key(None, "gpt-6.2-sol", percent)
+                                             for percent in (None, 0, 25, 100)]
+            track = tuple(bytes.fromhex(deck.CONTEXT_TRACK[1:]))
+            fill = tuple(bytes.fromhex(deck.CONTEXT_FILL[1:]))
+            self.assertEqual(unknown.getpixel((35, 18)), (0, 0, 0))
+            self.assertEqual(empty.getpixel((35, 18)), track)
+            self.assertEqual(quarter.getpixel((36, 18)), fill)
+            self.assertEqual(quarter.getpixel((13, 40)), track)
+            self.assertEqual(full.getpixel((13, 40)), tuple(bytes.fromhex(deck.CONTEXT_ERROR[1:])))
+            self.assertEqual(unknown.crop((0, 0, 72, 17)).tobytes(), quarter.crop((0, 0, 72, 17)).tobytes())
+
+    def test_model_context_ring_uses_pi_footer_thresholds(self):
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            for percent, color in ((70, deck.CONTEXT_FILL), (71, deck.CONTEXT_WARNING),
+                                   (90, deck.CONTEXT_WARNING), (91, deck.CONTEXT_ERROR)):
+                with self.subTest(percent=percent):
+                    image = deck.make_model_key(None, "gpt-6.2-sol", percent)
+                    self.assertEqual(image.getpixel((36, 18)), tuple(bytes.fromhex(color[1:])))
 
     def test_pi_caption_keeps_model_id_when_it_fits(self):
         self.assertEqual(deck.caption_lines("MODEL"), ("MODEL",))
@@ -386,6 +432,61 @@ class DeckTests(unittest.TestCase):
             response["monitors"].pop()
             pi_states[112] = "working"
             self.assertIsNone(snapshot()[1])
+
+    def test_monitor_double_tap_pairs_presses_without_delaying_navigation(self):
+        taps = deck.MonitorTaps()
+        self.assertFalse(taps.press(10.0))  # Normal navigation on the first press.
+        self.assertTrue(taps.pending(10.125))
+        self.assertTrue(taps.press(10.25))
+        self.assertFalse(taps.pending(10.25))
+        self.assertFalse(taps.press(10.375))
+        self.assertFalse(taps.pending(10.75))
+        self.assertFalse(taps.press(10.75))  # Too late to count as a second tap.
+
+    @patch("pi_activity.foreground_pi", side_effect=lambda pid: pid + 100)
+    @patch("pi_activity.read_status")
+    @patch("deck.subprocess.check_output")
+    def test_jump_to_finished_pi_focuses_unread_windows_on_hidden_workspace(self, query, read, _probe):
+        response = {
+            "activeworkspace": {"id": 1},
+            "activewindow": {"address": "0x9"},
+            "workspaces": [{"id": 1, "windows": 1}, {"id": 12, "windows": 3}],
+            "clients": [{"class": "kitty", "title": "π - Pi", "pid": pid,
+                         "address": f"0x{pid}", "workspace": {"id": 12}} for pid in (20, 21, 22)],
+        }
+        dispatches = []
+
+        def invoke(args, **_):
+            if args[1] == "dispatch":
+                dispatches.append(args[2:])
+                response["activeworkspace"]["id"] = 12
+                response["activewindow"]["address"] = args[-1].removeprefix("address:")
+                return "ok\n"
+            return json.dumps(response[args[-1]])
+
+        query.side_effect = invoke
+        read.side_effect = lambda pid, _: ("working" if pid == 120 else "done", (pid, "100", 1))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"HYPR_WORKSPACE_API": "legacy"}):
+            activity = PiActivity()
+            activity.directory = Path(tmp)
+            self.assertTrue(deck.jump_to_finished_pi(activity))
+            deck.workspace_states(activity)  # Acknowledge the first jump normally.
+            # The next first tap lands on the second unread Pi. It must remain
+            # eligible for the jump until the tap window has closed.
+            response["activewindow"]["address"] = "0x22"
+            deck.workspace_states(activity, acknowledge_focus=False)
+            self.assertTrue(deck.jump_to_finished_pi(activity))
+            deck.workspace_states(activity)
+            self.assertFalse(deck.jump_to_finished_pi(activity))
+        self.assertEqual(dispatches, [["focuswindow", "address:0x21"], ["focuswindow", "address:0x22"]])
+
+    @patch("deck.subprocess.check_output", return_value="ok\n")
+    def test_jump_supports_hyprland_lua_focus(self, invoke):
+        with patch.dict("os.environ", {"HYPR_WORKSPACE_API": "lua"}):
+            self.assertTrue(deck.dispatch_focus("window", "address:0xabc"))
+        invoke.assert_called_once_with(
+            ["hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:0xabc" })'], text=True, timeout=1,
+        )
 
     @patch("deck.subprocess.check_output")
     def test_next_monitor_dispatch_and_single_monitor_noop(self, invoke):

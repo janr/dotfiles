@@ -5,6 +5,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -87,6 +88,7 @@ PI_PULSE = pulse_colors((38, 28, 18), (85, 57, 25))
 PI_DONE_GLOW = (62, 154, 101)
 PI_LOGO_POSITION = (18, 18)
 PULSE_STEP = 0.18
+MONITOR_DOUBLE_TAP_SECONDS = 0.25
 
 
 def bank_offset(workspace):
@@ -98,9 +100,13 @@ class BankNavigation:
     monitors = 0
     banks = (0,)
     preview = None
+    move_preview = None
+    monitor_banks = ()
 
     @property
     def offset(self):
+        if self.move_preview is not None:
+            return self.move_preview
         return bank_offset(self.active) if self.preview is None else self.preview
 
     @property
@@ -119,6 +125,18 @@ class BankNavigation:
     def cycle(self):
         if self.mode == "bank":
             self.preview = self.banks[(self.banks.index(self.offset) + 1) % len(self.banks)]
+
+    def update_monitor_banks(self, monitors):
+        self.monitor_banks = tuple(sorted({bank_offset(ws) for monitor in monitors
+                                           if (ws := monitor.get("activeWorkspace", {}).get("id", 0)) > 0}))
+        available = self.monitor_banks if self.monitors > 1 else self.banks
+        if self.move_preview not in available:
+            self.move_preview = None
+
+    def cycle_move_preview(self):
+        banks = self.monitor_banks if self.monitors > 1 else self.banks if self.monitors == 1 else ()
+        if self.offset in banks and len(banks) > 1:
+            self.move_preview = banks[(banks.index(self.offset) + 1) % len(banks)]
 
 
 def focused_pi_target():
@@ -153,7 +171,8 @@ class PiControls:
         return True
 
 
-def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, navigation=None):
+def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, navigation=None, *,
+                     all_banks=False, acknowledge_focus=True):
     def query(command):
         return json.loads(subprocess.check_output(["hyprctl", "-j", command], timeout=0.5))
 
@@ -165,6 +184,7 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
         monitors = query("monitors") if navigation is not None else []
         if navigation is not None:
             navigation.update(active, occupied, len(monitors))
+            navigation.update_monitor_banks(monitors)
         other_monitors = {mon["id"] for mon in monitors if not mon["focused"]} if len(monitors) > 1 else set()
         remote = {ws["id"] for ws in workspaces if ws.get("monitorID") in other_monitors}
         offset = navigation.offset if navigation is not None else bank_offset(active)
@@ -173,7 +193,7 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
             clients = query("clients")
             tracked = ids | {active}
             if activity is not None:
-                tracked |= remote
+                tracked |= occupied if all_banks else remote
             badges = workspace_badges(clients, occupied & tracked)
         except (subprocess.SubprocessError, ValueError, OSError):
             clients, badges = [], {}
@@ -185,8 +205,8 @@ def workspace_states(activity=None, acknowledge_workspace=None, favicons=None, n
                     focused_address = query("activewindow").get("address")
                 except (subprocess.SubprocessError, ValueError, OSError):
                     pass
-            statuses = activity.states(clients, badges, active,
-                                       acknowledge_workspace == active, focused_address)
+            statuses = activity.states(clients, badges, active, acknowledge_workspace == active,
+                                       focused_address, acknowledge_focus=acknowledge_focus)
         icons = favicons.match(clients, badges) if favicons is not None else {}
         remote_states = {statuses.get(ws) for ws in remote}
         remote_pi = next((state for state in ("working", "done") if state in remote_states), None)
@@ -207,17 +227,51 @@ def focus_next_monitor():
         dispatch_focus("monitor", "+1")
 
 
+class MonitorTaps:
+    first = None
+
+    def pending(self, now):
+        return self.first is not None and now - self.first <= MONITOR_DOUBLE_TAP_SECONDS
+
+    def press(self, now):
+        if self.pending(now):
+            self.first = None
+            return True
+        self.first = now
+        return False
+
+
+def jump_to_finished_pi(activity):
+    # Rescan without acknowledging the window focused by the first tap.
+    snapshot = workspace_states(activity, all_banks=True, acknowledge_focus=False)
+    if snapshot is None or not activity.unread_windows:
+        return False
+    _, address = min(activity.unread_windows)
+    return dispatch_focus("window", f"address:{address}")
+
+
 def dispatch_focus(kind, target):
-    command = "focusmonitor" if kind == "monitor" else "workspace"
+    command = {"monitor": "focusmonitor", "workspace": "workspace", "window": "focuswindow"}[kind]
     return dispatch_workspace_action(command, "focus", kind, target)
 
 
-def move_window(target):
-    return dispatch_workspace_action("movetoworkspace", "window.move", "workspace", target)
+def capture_move_window():
+    window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"], timeout=0.5))
+    address = window.get("address") or ""
+    return address if re.fullmatch(r"0x[1-9a-f][0-9a-f]*", address) else None
 
 
-def dispatch_workspace_action(legacy, lua, field, target):
-    args = [f"hl.dsp.{lua}({{ {field} = {json.dumps(str(target))} }})"] if uses_lua() else [legacy, str(target)]
+def move_window(target, address):
+    return dispatch_workspace_action("movetoworkspace", "window.move", "workspace", target,
+                                     window=f"address:{address}")
+
+
+def dispatch_workspace_action(legacy, lua, field, target, *, window=None):
+    if uses_lua():
+        selector = f", window = {json.dumps(window)}" if window else ""
+        args = [f"hl.dsp.{lua}({{ {field} = {json.dumps(str(target))}{selector} }})"]
+    else:
+        args = [legacy, f"{target},{window}" if window else str(target)]
     reply = subprocess.check_output(["hyprctl", "dispatch", *args], text=True, timeout=1)
     if reply.strip() != "ok":
         print(f"{legacy}: {reply.strip()}", flush=True)
@@ -431,7 +485,23 @@ def caption_lines(label):
     return first, second
 
 
-def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow=False, caption="", icon_ink=None):
+CONTEXT_TRACK = "#252c36"
+CONTEXT_FILL = "#8ea7bd"
+# Pi's dark-theme footer warning and error colors.
+CONTEXT_WARNING = "#cd9a22"
+CONTEXT_ERROR = "#ea7f81"
+
+
+def context_fill(percent):
+    if percent > 90:
+        return CONTEXT_ERROR
+    if percent > 70:
+        return CONTEXT_WARNING
+    return CONTEXT_FILL
+
+
+def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow=False,
+              caption="", icon_ink=None, context_percent=None):
     image = Image.new("RGB", (72, 72), background)
     if done_glow:
         image.paste(PI_DONE_GLOW, (0, 0, 72, 72), done_glow_mask())
@@ -440,9 +510,22 @@ def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow
     if mask is not None:
         lines = caption_lines(caption) if caption else ()
         icon_top, icon_bottom = (6 + 12 * len(lines), 70) if lines else (0, 72)
-        if mask.height > icon_bottom - icon_top:
+        icon_size = min(44, icon_bottom - icon_top)
+        if context_percent is not None:
+            diameter = min(46, icon_bottom - icon_top)
+            left, top = (72 - diameter) // 2, icon_top
+            bounds = (left, top, left + diameter - 1, top + diameter - 1)
+            draw.ellipse(bounds, outline=CONTEXT_TRACK, width=3)
+            fill = context_fill(context_percent)
+            if context_percent == 100:
+                draw.ellipse(bounds, outline=fill, width=3)
+            elif context_percent > 0:
+                draw.arc(bounds, -90, -90 + 3.6 * context_percent, fill=fill, width=3)
+            icon_bottom = top + diameter
+            icon_size = min(30, diameter - 14)
+        if max(mask.size) > icon_size:
             mask = mask.copy()
-            mask.thumbnail((44, icon_bottom - icon_top), Image.Resampling.LANCZOS)
+            mask.thumbnail((icon_size, icon_size), Image.Resampling.LANCZOS)
         x = (72 - mask.width) // 2
         y = (icon_top + icon_bottom - mask.height) // 2
         image.paste(ink if icon_ink is None else icon_ink, (x, y, x + mask.width, y + mask.height), mask)
@@ -486,10 +569,10 @@ def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow
     return native_key(deck, image)
 
 
-def make_model_key(deck, model_id):
+def make_model_key(deck, model_id, context_percent=None):
     caption = model_caption(model_id)
     color = MODEL_INK.get(caption.lower()) if model_id and model_id.lower().startswith("gpt-") else None
-    return make_icon(deck, "brain-ai", caption=caption, icon_ink=color)
+    return make_icon(deck, "brain-ai", caption=caption, icon_ink=color, context_percent=context_percent)
 
 
 def make_thinking_key(deck, level):
@@ -514,17 +597,18 @@ def run(deck, stop, model, activity, favicons, clipboard):
         normal_images = {TERMINAL_KEY: make_icon(deck, "terminal"),
                          SCREENSHOT_KEY: make_icon(deck, "camera")}
         @lru_cache(maxsize=32)
-        def model_image(model_id):
-            return make_model_key(deck, model_id)
+        def model_image(model_id, context_percent):
+            return make_model_key(deck, model_id, context_percent)
 
         thinking_images = {level: make_thinking_key(deck, level) for level in (*THINKING_LEVELS, None)}
         rendered_model = rendered_thinking = None
-        model_id = thinking_level = None
+        model_id = thinking_level = context_percent = None
         deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else DISABLED_INK))
         move_images = {False: make_icon(deck, "move"),
                        True: make_icon(deck, "move", background="#35465a")}
         deck.set_key_image(MOVE_KEY, move_images[False])
         move_held = False
+        move_source = displayed_offset = None
         navigation = BankNavigation()
         monitor_images = {
             "disabled": make_icon(deck, "monitor", ink=DISABLED_INK),
@@ -544,30 +628,35 @@ def run(deck, stop, model, activity, favicons, clipboard):
 
         def on_key(_deck, key, down):
             if down or key in (TALK_KEY, MOVE_KEY):
-                presses.put((key, down))
+                presses.put((key, down, time.monotonic()))
 
         deck.set_key_callback(on_key)
         states, rendered = {}, {}
         next_refresh = 0
         acknowledge_workspace = None
         talk_state = monitor_state = remote_pi = None
+        monitor_taps = MonitorTaps()
         screenshot = picker = None
         print("Deck ready: workspaces, terminal, scrt and dictation", flush=True)
         while not stop.is_set() and deck.is_open():
             if time.monotonic() >= next_refresh:
                 if not deck.connected():
                     break
-                snapshot = workspace_states(activity, acknowledge_workspace, favicons, navigation)
+                snapshot = workspace_states(activity, acknowledge_workspace, favicons, navigation,
+                                            acknowledge_focus=not monitor_taps.pending(time.monotonic()))
                 if snapshot is not None:
                     states, remote_pi = snapshot
+                    displayed_offset = navigation.offset
                     acknowledge_workspace = None
+                else:
+                    displayed_offset = None
                 pi_controls.update(focused_pi_target() if snapshot is not None else None)
-                model_id, thinking_level = (activity.controls(pi_controls.target[1])
-                                            if pi_controls.target else (None, None))
+                model_id, thinking_level, context_percent = (activity.controls(pi_controls.target[1])
+                                                            if pi_controls.target else (None, None, None))
                 next_refresh = time.monotonic() + 0.35
-            model_state = (True, model_id) if pi_controls.enabled else (False, None)
+            model_state = (pi_controls.enabled, model_id, context_percent) if pi_controls.enabled else (False, None, None)
             if model_state != rendered_model:
-                deck.set_key_image(TERMINAL_KEY, model_image(model_id) if pi_controls.enabled
+                deck.set_key_image(TERMINAL_KEY, model_image(model_id, context_percent) if pi_controls.enabled
                                    else normal_images[TERMINAL_KEY])
                 rendered_model = model_state
             thinking_state = (True, thinking_level) if pi_controls.enabled else (False, None)
@@ -577,7 +666,7 @@ def run(deck, stop, model, activity, favicons, clipboard):
                 rendered_thinking = thinking_state
             phase = int(time.monotonic() / PULSE_STEP) % PULSE_FRAMES
             mode = navigation.mode
-            bank = navigation.offset // 9 + 1 if mode == "bank" else None
+            bank = navigation.offset // 9 + 1 if mode == "bank" or navigation.move_preview is not None else None
             monitor_frame = phase if remote_pi == "working" else None
             if (mode, bank, remote_pi, monitor_frame) != monitor_state:
                 if bank is not None:
@@ -607,7 +696,7 @@ def run(deck, stop, model, activity, favicons, clipboard):
                 deck.set_key_image(TALK_KEY, image)
                 talk_state = state, frame
             try:
-                key, down = presses.get(timeout=0.05)
+                key, down, event_time = presses.get(timeout=0.05)
             except queue.Empty:
                 continue
             if stop.is_set() or not deck.is_open():
@@ -616,14 +705,25 @@ def run(deck, stop, model, activity, favicons, clipboard):
                 if key == MOVE_KEY:
                     if move_held != down:
                         move_held = down
+                        move_source = None
+                        navigation.move_preview = None
+                        monitor_taps.first = None
+                        next_refresh = 0
                         deck.set_key_image(MOVE_KEY, move_images[move_held])
+                        if down:
+                            move_source = capture_move_window()
                 elif key == TALK_KEY:
                     if dictation is not None:
                         dictation.press() if down else dictation.release()
                     elif down:
                         notify("Local Whisper model not available.")
                 elif key == NEXT_MONITOR_KEY:
-                    if navigation.mode == "monitor":
+                    if move_held:
+                        if move_source is not None:
+                            navigation.cycle_move_preview()
+                    elif monitor_taps.press(event_time):
+                        jump_to_finished_pi(activity)
+                    elif navigation.mode == "monitor":
                         focus_next_monitor()
                     else:
                         navigation.cycle()
@@ -631,8 +731,9 @@ def run(deck, stop, model, activity, favicons, clipboard):
                 elif key in WORKSPACE_KEYS and states:
                     slot = WORKSPACE_KEYS[key]
                     target = navigation.offset + slot
-                    if move_held and navigation.monitors:
-                        move_window(target)
+                    if move_held:
+                        if move_source is not None and displayed_offset == navigation.offset and navigation.monitors:
+                            move_window(target, move_source)
                     elif pi_controls.toggle(target, navigation.active):
                         continue
                     elif navigation.monitors > 1:

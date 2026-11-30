@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections import Counter, deque
 from pathlib import Path
 
@@ -38,19 +39,24 @@ class PiActivity:
         self.directory = Path(runtime) / "hypr-streamdeck-pi" if runtime else None
         self.active = None
         self.seen = deque(maxlen=256)
+        self.unread_windows = []
 
     def controls(self, pid):
         value = read_process_state(pid, self.directory) if self.directory is not None else None
         if value is None:
-            return None, None
+            return None, None, None
         model_id = value.get("modelId")
         level = value.get("thinkingLevel")
+        percent = value.get("contextPercent")
         return (model_id if isinstance(model_id, str) and model_id.isprintable() else None,
-                level if level in THINKING_LEVELS else None)
+                level if level in THINKING_LEVELS else None,
+                percent if type(percent) is int and 0 <= percent <= 100 else None)
 
-    def states(self, clients, badges, active, acknowledge=False, focused_address=None):
-        visiting = acknowledge or (self.active is not None and active != self.active)
+    def states(self, clients, badges, active, acknowledge=False, focused_address=None, *, acknowledge_focus=True):
+        # Prefer acknowledging the focused terminal, not its neighbors.
+        visiting = acknowledge or (not focused_address and self.active is not None and active != self.active)
         self.active = active
+        self.unread_windows.clear()
         if self.directory is None or not self.directory.is_dir():
             return {}
         clients = [w for w in clients if w.get("mapped", True)]
@@ -66,12 +72,15 @@ class PiActivity:
             if status is None:
                 continue
             state, token = status
+            address = window.get("address") or ""
             if state == "working":
                 states[workspace] = "working"
-            elif ((focused_address and window.get("address") == focused_address)
-                  or (workspace == active and visiting)):
+            elif acknowledge_focus and ((focused_address and address == focused_address)
+                                        or (workspace == active and visiting)):
                 if token not in self.seen:
                     self.seen.append(token)
-            elif states.get(workspace) != "working" and token not in self.seen:
-                states[workspace] = "done"
+            elif token not in self.seen:
+                states.setdefault(workspace, "done")
+                if type(workspace) is int and workspace > 0 and re.fullmatch(r"0x[1-9a-f][0-9a-f]*", address):
+                    self.unread_windows.append((workspace, address))
         return states

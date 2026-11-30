@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,11 +15,17 @@ export default function (pi: ExtensionAPI) {
 	let state: "working" | "done" | "idle" = "idle";
 	let modelId: string | undefined;
 
-	function publish(nextState = state) {
+	function publish(ctx: ExtensionContext, nextState = state) {
 		state = nextState;
 		if (!start) return;
 		try {
-			writeFileSync(tmp, JSON.stringify({ start, state, run, modelId, thinkingLevel: pi.getThinkingLevel() }), { mode: 0o600 });
+			const percent = ctx.getContextUsage()?.percent;
+			const contextPercent = typeof percent === "number" && Number.isFinite(percent)
+				? Math.round(Math.max(0, Math.min(100, percent)))
+				: undefined;
+			writeFileSync(tmp, JSON.stringify({
+				start, state, run, modelId, thinkingLevel: pi.getThinkingLevel(), contextPercent,
+			}), { mode: 0o600 });
 			renameSync(tmp, file);
 		} catch {
 			// The display is optional; never interrupt Pi if the runtime directory fails.
@@ -35,27 +41,30 @@ export default function (pi: ExtensionAPI) {
 			// Keep completion IDs distinct across /reload in the same process.
 			run = Date.now();
 			modelId = ctx.model?.id;
-			publish("idle");
+			publish(ctx, "idle");
 		} catch {
 			start = undefined;
 		}
 	});
-	function markWorking() {
+	function markWorking(_event: unknown, ctx: ExtensionContext) {
 		if (!working) run += 1;
 		working = true;
-		publish("working");
+		publish(ctx, "working");
 	}
-	pi.on("model_select", (event) => {
+	pi.on("model_select", (event, ctx) => {
 		modelId = event.model.id;
-		publish();
+		publish(ctx);
 	});
-	pi.on("thinking_level_select", () => publish());
+	pi.on("thinking_level_select", (_event, ctx) => publish(ctx));
 	pi.on("before_agent_start", markWorking);
 	pi.on("agent_start", markWorking);
-	pi.on("agent_settled", (event) => {
+	pi.on("turn_end", (_event, ctx) => publish(ctx));
+	pi.on("session_compact", (_event, ctx) => publish(ctx));
+	pi.on("session_tree", (_event, ctx) => publish(ctx));
+	pi.on("agent_settled", (event, ctx) => {
 		if (!working) return;
 		working = false;
-		publish(event.aborted ? "idle" : "done");
+		publish(ctx, event.aborted ? "idle" : "done");
 	});
 	pi.on("session_shutdown", () => {
 		if (!start) return;
