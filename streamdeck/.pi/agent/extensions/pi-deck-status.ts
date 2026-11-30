@@ -12,11 +12,14 @@ export default function (pi: ExtensionAPI) {
 	let start: string | undefined;
 	let run = 0;
 	let working = false;
+	let state: "working" | "done" | "idle" = "idle";
+	let modelId: string | undefined;
 
-	function publish(state: "working" | "done" | "idle") {
+	function publish(nextState = state) {
+		state = nextState;
 		if (!start) return;
 		try {
-			writeFileSync(tmp, JSON.stringify({ start, state, run }), { mode: 0o600 });
+			writeFileSync(tmp, JSON.stringify({ start, state, run, modelId, thinkingLevel: pi.getThinkingLevel() }), { mode: 0o600 });
 			renameSync(tmp, file);
 		} catch {
 			// The display is optional; never interrupt Pi if the runtime directory fails.
@@ -31,6 +34,7 @@ export default function (pi: ExtensionAPI) {
 			mkdirSync(dir, { mode: 0o700, recursive: true });
 			// Keep completion IDs distinct across /reload in the same process.
 			run = Date.now();
+			modelId = ctx.model?.id;
 			publish("idle");
 		} catch {
 			start = undefined;
@@ -41,6 +45,11 @@ export default function (pi: ExtensionAPI) {
 		working = true;
 		publish("working");
 	}
+	pi.on("model_select", (event) => {
+		modelId = event.model.id;
+		publish();
+	});
+	pi.on("thinking_level_select", () => publish());
 	pi.on("before_agent_start", markWorking);
 	pi.on("agent_start", markWorking);
 	pi.on("agent_settled", (event) => {

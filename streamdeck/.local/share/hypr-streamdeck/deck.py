@@ -21,7 +21,7 @@ from StreamDeck.Transport.Transport import TransportError
 from clipboard_history import ClipboardHistory
 from dictation import Dictation, focused_kitty, load_model, notify, pi_in_terminal, shortcut
 from hypr_api import uses_lua
-from pi_activity import PiActivity
+from pi_activity import PiActivity, THINKING_LEVELS
 from workspace_apps import workspace_badges
 from zen_favicons import BrowserFavicons, render_icon
 
@@ -38,12 +38,28 @@ SCREENSHOT = str(HOME / ".local/bin/scrt")
 WORKSPACE_KEYS = {row * 5 + col: row * 3 + col + 1 for row in range(3) for col in range(3)}
 TERMINAL_KEY, SCREENSHOT_KEY, TALK_KEY, NEXT_MONITOR_KEY, CLIPBOARD_KEY, MOVE_KEY = 3, 8, 4, 9, 13, 14
 PI_ACTIONS = {
-    TERMINAL_KEY: ("MODEL", "CTRL", "p"),
-    SCREENSHOT_KEY: ("THINK", "SHIFT", "Tab"),
+    TERMINAL_KEY: ("CTRL", "p"),
+    SCREENSHOT_KEY: ("SHIFT", "Tab"),
 }
 KEY_BACKGROUND, SILVER = "#000000", "#d4d7de"
 ACTION_INK = "#9da5b2"
 DISABLED_INK = "#494e57"
+# Resolved editor border colors from Pi's built-in dark theme.
+THINKING_INK = {
+    "off": "#6c767b",
+    "minimal": "#68808d",
+    "low": "#5489a4",
+    "medium": "#6185cc",
+    "high": "#9776e5",
+    "xhigh": "#de54c1",
+    "max": "#fe5462",
+}
+MODEL_INK = {
+    "luna": THINKING_INK["minimal"],
+    "terra": THINKING_INK["medium"],
+    "sol": THINKING_INK["high"],
+    "astra": THINKING_INK["max"],
+}
 SLOT_STYLE = {
     # (active, occupied): (background, foreground, edge glow)
     (False, False): (KEY_BACKGROUND, "#545963", None),
@@ -132,7 +148,7 @@ class PiControls:
             return False
         terminal, _ = self.target
         if focused_pi_target() == self.target and focused_kitty() == terminal:
-            _, mods, keysym = PI_ACTIONS[key]
+            mods, keysym = PI_ACTIONS[key]
             shortcut(terminal, mods, keysym)
         return True
 
@@ -355,7 +371,9 @@ def make_workspace(deck, slot, active, occupied, badge, status, favicon, phase):
 
 
 ACTION_ASSETS = {"camera": "photo-camera.png", "terminal": "terminals.png",
-                 "mic": "microphone.png", "clipboard": "list.png", "move": "move-right.png"}
+                 "mic": "microphone.png", "clipboard": "list.png", "move": "move-right.png",
+                 **{name: f"{name}.png" for name in
+                    ("brain-ai", "thinking-low", "thinking-medium", "thinking-high")}}
 
 
 @lru_cache(maxsize=len(ACTION_ASSETS))
@@ -372,15 +390,64 @@ def action_mask(symbol):
     return None
 
 
-def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow=False):
+def thinking_icon(level):
+    if level in ("low", "medium", "high"):
+        return f"thinking-{level}", level.upper()
+    if level in ("off", "minimal"):
+        return "thinking-low", {"off": "OFF", "minimal": "MIN"}[level]
+    if level in ("xhigh", "max"):
+        return "thinking-high", level.upper()
+    return "thinking", ""
+
+
+def model_caption(model_id):
+    if not model_id:
+        return "MODEL"
+    if model_id.lower().startswith("gpt-"):
+        return model_id.rsplit("-", 1)[-1] or model_id
+    return model_id
+
+
+def caption_lines(label):
+    def fits(line):
+        left, _, right, _ = number_font(12).getbbox(line)
+        return right - left <= 64
+
+    if fits(label):
+        return (label,)
+    split = 1
+    while split < len(label) and fits(label[:split + 1]):
+        split += 1
+    # Prefer a model-name separator when both resulting lines fit.
+    for i in range(split, 0, -1):
+        if label[i - 1] in "-_./ " and fits(label[i:]):
+            return label[:i], label[i:]
+    first, second = label[:split], label[split:]
+    if not fits(second):
+        second = second[:split]
+        while not fits(second + "…"):
+            second = second[:-1]
+        second += "…"
+    return first, second
+
+
+def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow=False, caption="", icon_ink=None):
     image = Image.new("RGB", (72, 72), background)
     if done_glow:
         image.paste(PI_DONE_GLOW, (0, 0, 72, 72), done_glow_mask())
     draw = ImageDraw.Draw(image)
     mask = action_mask(symbol) if symbol in ACTION_ASSETS else None
     if mask is not None:
-        x, y = (72 - mask.width) // 2, (72 - mask.height) // 2
-        image.paste(ink, (x, y, x + mask.width, y + mask.height), mask)
+        lines = caption_lines(caption) if caption else ()
+        icon_top, icon_bottom = (6 + 12 * len(lines), 70) if lines else (0, 72)
+        if mask.height > icon_bottom - icon_top:
+            mask = mask.copy()
+            mask.thumbnail((44, icon_bottom - icon_top), Image.Resampling.LANCZOS)
+        x = (72 - mask.width) // 2
+        y = (icon_top + icon_bottom - mask.height) // 2
+        image.paste(ink if icon_ink is None else icon_ink, (x, y, x + mask.width, y + mask.height), mask)
+        for index, line in enumerate(lines):
+            centered_text(draw, line, 36, 10 + 12 * index, 12, ink)
     elif symbol == "camera":
         draw.rounded_rectangle((14, 23, 58, 53), radius=5, outline=ink, width=3)
         draw.rectangle((24, 19, 37, 25), fill=ink)
@@ -400,9 +467,10 @@ def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow
         draw.rectangle((15, 22, 43, 50), outline=ink, width=3)
         draw.line((30, 36, 58, 36), fill=ink, width=3)
         draw.line([(49, 27), (58, 36), (49, 45)], fill=ink, width=3)
-    elif symbol.startswith("pi-"):
-        centered_text(draw, symbol[3:], 36, 29, 17, ink)
-        centered_text(draw, "NEXT", 36, 47, 12, ink)
+    elif symbol == "brain-ai":
+        centered_text(draw, "MODEL", 36, 36, 17, ink)
+    elif symbol == "thinking" or symbol.startswith("thinking-"):
+        centered_text(draw, caption or symbol.removeprefix("thinking-").upper(), 36, 36, 17, ink)
     elif symbol.startswith("bank-"):
         draw.rounded_rectangle((15, 22, 49, 49), radius=4, outline=ink, width=2)
         draw.line((53, 28, 53, 50, 49, 54, 22, 54), fill=ink, width=2)
@@ -416,6 +484,17 @@ def make_icon(deck, symbol, ink=ACTION_INK, background=KEY_BACKGROUND, done_glow
     else:
         raise ValueError(f"Unknown icon: {symbol}")
     return native_key(deck, image)
+
+
+def make_model_key(deck, model_id):
+    caption = model_caption(model_id)
+    color = MODEL_INK.get(caption.lower()) if model_id and model_id.lower().startswith("gpt-") else None
+    return make_icon(deck, "brain-ai", caption=caption, icon_ink=color)
+
+
+def make_thinking_key(deck, level):
+    symbol, caption = thinking_icon(level)
+    return make_icon(deck, symbol, caption=caption, icon_ink=THINKING_INK.get(level))
 
 
 def run(deck, stop, model, activity, favicons, clipboard):
@@ -434,9 +513,13 @@ def run(deck, stop, model, activity, favicons, clipboard):
         pi_controls = PiControls()
         normal_images = {TERMINAL_KEY: make_icon(deck, "terminal"),
                          SCREENSHOT_KEY: make_icon(deck, "camera")}
-        pi_images = {key: make_icon(deck, f"pi-{label}")
-                     for key, (label, _, _) in PI_ACTIONS.items()}
-        rendered_pi_layer = None
+        @lru_cache(maxsize=32)
+        def model_image(model_id):
+            return make_model_key(deck, model_id)
+
+        thinking_images = {level: make_thinking_key(deck, level) for level in (*THINKING_LEVELS, None)}
+        rendered_model = rendered_thinking = None
+        model_id = thinking_level = None
         deck.set_key_image(CLIPBOARD_KEY, make_icon(deck, "clipboard", ink=ACTION_INK if clipboard.available else DISABLED_INK))
         move_images = {False: make_icon(deck, "move"),
                        True: make_icon(deck, "move", background="#35465a")}
@@ -479,11 +562,19 @@ def run(deck, stop, model, activity, favicons, clipboard):
                     states, remote_pi = snapshot
                     acknowledge_workspace = None
                 pi_controls.update(focused_pi_target() if snapshot is not None else None)
+                model_id, thinking_level = (activity.controls(pi_controls.target[1])
+                                            if pi_controls.target else (None, None))
                 next_refresh = time.monotonic() + 0.35
-            if pi_controls.enabled != rendered_pi_layer:
-                for key, image in (pi_images if pi_controls.enabled else normal_images).items():
-                    deck.set_key_image(key, image)
-                rendered_pi_layer = pi_controls.enabled
+            model_state = (True, model_id) if pi_controls.enabled else (False, None)
+            if model_state != rendered_model:
+                deck.set_key_image(TERMINAL_KEY, model_image(model_id) if pi_controls.enabled
+                                   else normal_images[TERMINAL_KEY])
+                rendered_model = model_state
+            thinking_state = (True, thinking_level) if pi_controls.enabled else (False, None)
+            if thinking_state != rendered_thinking:
+                deck.set_key_image(SCREENSHOT_KEY, thinking_images[thinking_level] if pi_controls.enabled
+                                   else normal_images[SCREENSHOT_KEY])
+                rendered_thinking = thinking_state
             phase = int(time.monotonic() / PULSE_STEP) % PULSE_FRAMES
             mode = navigation.mode
             bank = navigation.offset // 9 + 1 if mode == "bank" else None

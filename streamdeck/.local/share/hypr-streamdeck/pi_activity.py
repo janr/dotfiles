@@ -8,16 +8,27 @@ from pathlib import Path
 from workspace_apps import foreground_pi
 
 
-def read_status(pid, directory, proc=Path("/proc")):
+THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def read_process_state(pid, directory, proc=Path("/proc")):
     try:
         value = json.loads((directory / f"{pid}.json").read_text())
         stat = (proc / str(pid) / "stat").read_text()
         start = stat[stat.rindex(")") + 1:].split()[19]
-        state, run = value["state"], value["run"]
-        if value["start"] == start and state in ("working", "done") and type(run) is int:
-            return state, (pid, start, run)
-    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        if isinstance(value, dict) and value.get("start") == start:
+            return value
+    except (OSError, ValueError, IndexError):
         pass
+    return None
+
+
+def read_status(pid, directory, proc=Path("/proc")):
+    value = read_process_state(pid, directory, proc)
+    if value is not None:
+        state, run = value.get("state"), value.get("run")
+        if state in ("working", "done") and type(run) is int:
+            return state, (pid, value["start"], run)
     return None
 
 
@@ -27,6 +38,15 @@ class PiActivity:
         self.directory = Path(runtime) / "hypr-streamdeck-pi" if runtime else None
         self.active = None
         self.seen = deque(maxlen=256)
+
+    def controls(self, pid):
+        value = read_process_state(pid, self.directory) if self.directory is not None else None
+        if value is None:
+            return None, None
+        model_id = value.get("modelId")
+        level = value.get("thinkingLevel")
+        return (model_id if isinstance(model_id, str) and model_id.isprintable() else None,
+                level if level in THINKING_LEVELS else None)
 
     def states(self, clients, badges, active, acknowledge=False, focused_address=None):
         visiting = acknowledge or (self.active is not None and active != self.active)

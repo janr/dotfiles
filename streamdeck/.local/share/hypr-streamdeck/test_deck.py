@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import deck
 import dictation
-from pi_activity import PiActivity
+from pi_activity import PiActivity, read_process_state, read_status
 from workspace_apps import foreground_pi, workspace_badges
 from zen_favicons import BrowserFavicons, match_windows, render_icon
 
@@ -162,6 +162,90 @@ class DeckTests(unittest.TestCase):
         self.assertTrue(controls.press(deck.SCREENSHOT_KEY))
         shortcut.assert_not_called()
 
+    def test_pi_controls_use_current_process_status_including_idle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc = root / "proc"
+            (proc / "123").mkdir(parents=True)
+            (proc / "123/stat").write_text("123 (pi) " + "0 " * 19 + "42")
+            status = root / "123.json"
+            activity = PiActivity()
+            activity.directory = root
+            value = {"start": "42", "state": "idle", "run": 7, "modelId": "gpt-6.1-sol"}
+            with patch("pi_activity.read_process_state",
+                       side_effect=lambda pid, directory, _proc=None: read_process_state(pid, directory, proc)):
+                for level, expected in (("low", "low"), ("high", "high"), ("invalid", None)):
+                    status.write_text(json.dumps(dict(value, thinkingLevel=level)))
+                    self.assertEqual(activity.controls(123), ("gpt-6.1-sol", expected))
+                    self.assertIsNone(read_status(123, root))
+                status.write_text(json.dumps(dict(value, state="done", thinkingLevel="medium", modelId="gpt-6-luna")))
+                self.assertEqual(activity.controls(123), ("gpt-6-luna", "medium"))
+                self.assertEqual(read_status(123, root), ("done", (123, "42", 7)))
+                status.write_text(json.dumps(dict(value, start="41")))
+                self.assertEqual(activity.controls(123), (None, None))
+
+    def test_model_caption_uses_last_gpt_segment(self):
+        for name in ("sol", "astra", "luna", "terra"):
+            self.assertEqual(deck.model_caption(f"gpt-6.1-{name}"), name)
+        self.assertEqual(deck.model_caption("claude-sonnet-4"), "claude-sonnet-4")
+        self.assertEqual(deck.model_caption(None), "MODEL")
+
+    def test_model_key_uses_palette_in_scoped_model_order(self):
+        with patch("deck.make_icon") as icon:
+            for name, shade in (("luna", "minimal"), ("terra", "medium"),
+                                ("sol", "high"), ("astra", "max")):
+                deck.make_model_key(None, f"gpt-6.2-{name}")
+                icon.assert_called_with(None, "brain-ai", caption=name, icon_ink=deck.THINKING_INK[shade])
+            deck.make_model_key(None, "gpt-6.2-other")
+            icon.assert_called_with(None, "brain-ai", caption="other", icon_ink=None)
+            deck.make_model_key(None, "luna")
+            icon.assert_called_with(None, "brain-ai", caption="luna", icon_ink=None)
+
+    def test_pi_caption_keeps_model_id_when_it_fits(self):
+        self.assertEqual(deck.caption_lines("MODEL"), ("MODEL",))
+        model = deck.model_caption("claude-sonnet")
+        lines = deck.caption_lines(model)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual("".join(lines), model)
+        long_lines = deck.caption_lines("model-name-with-a-much-longer-version-tag")
+        self.assertEqual(len(long_lines), 2)
+        self.assertTrue(long_lines[-1].endswith("…"))
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            image = deck.make_icon(None, "brain-ai", caption=model)
+            for top, bottom in ((4, 16), (16, 28), (30, 70)):
+                self.assertIsNotNone(image.crop((0, top, 72, bottom)).getbbox())
+
+    def test_thinking_artwork_matches_level(self):
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            images = []
+            for level in ("low", "medium", "high"):
+                symbol, caption = deck.thinking_icon(level)
+                self.assertEqual((symbol, caption), (f"thinking-{level}", level.upper()))
+                self.assertIsNotNone(deck.action_mask(symbol))
+                image = deck.make_icon(None, symbol, caption=caption)
+                self.assertIsNotNone(image.crop((0, 4, 72, 16)).getbbox())
+                self.assertIsNotNone(image.crop((0, 18, 72, 70)).getbbox())
+                images.append(image.tobytes())
+            self.assertEqual(len(set(images)), 3)
+            self.assertIsNotNone(deck.action_mask("brain-ai"))
+            self.assertEqual(deck.thinking_icon("off"), ("thinking-low", "OFF"))
+            self.assertEqual(deck.thinking_icon("max"), ("thinking-high", "MAX"))
+            self.assertEqual(deck.thinking_icon(None), ("thinking", ""))
+
+    def test_thinking_icon_uses_pi_colors_without_tinting_the_label(self):
+        self.assertEqual(set(deck.THINKING_INK), set(deck.THINKING_LEVELS))
+        with patch("deck.native_key", side_effect=lambda _, image: image):
+            for level, color in deck.THINKING_INK.items():
+                with self.subTest(level=level):
+                    image = deck.make_thinking_key(None, level)
+                    symbol, caption = deck.thinking_icon(level)
+                    neutral = deck.make_icon(None, symbol, caption=caption)
+                    self.assertEqual(image.crop((0, 0, 72, 18)).tobytes(),
+                                     neutral.crop((0, 0, 72, 18)).tobytes())
+                    rgb = tuple(bytes.fromhex(color[1:]))
+                    colors = image.crop((0, 18, 72, 72)).getcolors(72 * 54)
+                    self.assertIn(rgb, {pixel for _, pixel in colors})
+
     def test_builtin_action_icons_work_without_downloads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(deck, "ASSETS", Path(tmp)), \
              patch.object(deck, "BUNDLED_ASSETS", Path(tmp)), \
@@ -169,7 +253,7 @@ class DeckTests(unittest.TestCase):
             deck.action_mask.cache_clear()
             deck.pi_logo.cache_clear()
             try:
-                for symbol in (*deck.ACTION_ASSETS, "pi-MODEL", "pi-THINK"):
+                for symbol in (*deck.ACTION_ASSETS, "thinking"):
                     image = deck.make_icon(None, symbol)
                     self.assertGreater(len(image.getcolors()), 1)
                 self.assertIsNotNone(deck.pi_logo().getbbox())
